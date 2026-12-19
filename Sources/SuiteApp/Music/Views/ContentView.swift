@@ -21,6 +21,9 @@ struct MusicContentView: View {
                 .tabItem { Label("設定", systemImage: "gearshape") }
                 .tag(3)
         }
+        // The suite root hides its own tab bar; this feature's tab
+        // bar must stay visible (see SuiteApp.swift).
+        .toolbar(.visible, for: .tabBar)
         .tint(appAccentOn)
         .preferredColorScheme(.dark)
         .alert("エラー", isPresented: Binding(

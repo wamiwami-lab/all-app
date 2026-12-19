@@ -1,0 +1,48 @@
+Irodori TTS Core ML — community conversion and sample runtime
+
+This repository's runtime, sample applications and conversion tooling are
+distributed under the
+Apache License, Version 2.0, except for identified upstream-derived portions.
+
+Irodori-TTS: Copyright (c) 2026 Aratako. MIT License (LICENSES/MIT.txt).
+ModernBERT Japanese: SB Intuitions; see LICENSES/ModernBERT-MIT.txt.
+DACVAE implementation: Copyright (c) Meta Platforms, Inc. and affiliates.
+All Rights Reserved. Apache License, Version 2.0.
+Descript Audio Codec: Copyright (c) 2023-present, Descript. MIT License
+(LICENSES/Descript-MIT.txt).
+
+AudioSeal code and watermark generator/detector weights:
+Copyright (c) Meta Platforms, Inc. and affiliates.
+MIT License (LICENSES/AudioSeal-MIT.txt).
+
+Core ML changes include mixed-precision cached DiT export, FP32 conditioning and
+reference encoder export, staged/tiled audio decoding, Apple runtime integration,
+text preparation, serial lifecycle management and sample applications.
+AudioSeal changes include FP32 Core ML export, 48 kHz PCM integration,
+centered-window processing and attenuation of the watermark near silence.
+The upstream ONNX conversion was obtained from raratu/Onsei-iOS-Models.
+
+No affiliation with or endorsement by upstream authors or Apple is implied.
+The code license does not relicense model weights or user reference recordings.
+Meta clarified that DACVAE model weights are Apache-2.0 in the official model
+discussion: https://huggingface.co/facebook/dacvae-watermarked/discussions/1 .
+Preserve the component licenses, attribution and Core ML change notices.
+See THIRD_PARTY_NOTICES.md for the complete component terms.
+
+---
+
+Haas-ja on-device transcription (Rust/haas-core, Rust/haas-ffi)
+
+The haas-core inference engine is vendored verbatim from Haas-Voice
+(github.com/yebisu0529-ship-it/Haas-Voice, commit da19dd1,
+source/crates/haas-core), Copyright 2026 Studio Yebisu, distributed
+under the Apache License, Version 2.0 (see
+Rust/LICENSE-Apache-2.0.txt). No modifications were made to the
+vendored sources; RingApp adds its own C FFI wrapper in
+Rust/haas-ffi.
+
+The speech model (haas-ja-ternary.safetensors, downloaded in-app,
+not bundled) is a ternary-quantized derivative by Studio Yebisu of
+Haas-ja-v1.0 by Third Intelligence; both are Apache-2.0. See
+Rust/MODEL-NOTICE.txt for the full model attribution and
+Rust/RUST-DEPENDENCIES-NOTICE.txt for Rust dependency licenses.

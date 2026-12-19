@@ -412,9 +412,12 @@ final class RingAppState: ObservableObject {
                     var samples = try await voice.synthesize(sentence)
                     if voice.chorusEnabled {
                         // Chorus is a per-sample loop; keep it off the
-                        // main thread (-Onone build).
+                        // main thread (-Onone build). Copy to a let so
+                        // the detached closure captures a Sendable value
+                        // instead of the mutable local (Swift 6).
+                        let chorusInput = samples
                         samples = await Task.detached(priority: .userInitiated) {
-                            ChorusEffect.processed(samples, sampleRate: 48_000)
+                            ChorusEffect.processed(chorusInput, sampleRate: 48_000)
                         }.value
                     }
                     guard playbackToken == token else { return .irodori }

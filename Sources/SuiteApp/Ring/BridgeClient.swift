@@ -27,7 +27,10 @@ struct BridgeResponse {
 /// the app is backgrounded and resume on return. The mock fallback is used
 /// only when the bridge cannot be reached at all, the turn errors, or the
 /// wait exceeds the deadline.
-final class BridgeClient {
+/// Stateless apart from UserDefaults reads and URLSession.shared, both
+/// safe to use from any isolation domain; called from the @MainActor
+/// app state under Swift 6 checking.
+final class BridgeClient: @unchecked Sendable {
     /// UserDefaults key for the user-editable bridge base URL.
     static let urlDefaultsKey = "bridgeURL"
 

@@ -1,0 +1,490 @@
+import Foundation
+import Speech
+import UIKit
+
+/// One finished turn, kept in the in-app history.
+struct Turn: Codable, Identifiable {
+    let id: UUID
+    let date: Date
+    let userText: String
+    let replyText: String
+    /// The bridge was unreachable, so the reply is the built-in mock.
+    let usedMock: Bool
+    /// Playback route: true = JARVIS PCM from the bridge, false = iOS TTS.
+    /// Kept for history recorded before the on-device route existed.
+    let usedJarvisAudio: Bool
+    /// PlaybackKind raw value; nil for turns recorded before this field.
+    let voiceRoute: String?
+}
+
+/// Transcription route. Kanaria (via the K70 bridge) is far more robust
+/// in noise than iOS Speech, which often detects no speech at all in a
+/// station. Haas (on-device, model downloaded in Settings) is the
+/// offline insurance: in the auto route it runs only when both racers
+/// heard nothing, because its blocking FFI call cannot be cancelled
+/// and as a race loser it would keep consuming CPU/memory after the
+/// winner returned.
+enum STTRoute: String, CaseIterable {
+    case auto       // iOS+Kanaria in parallel, Haas if both heard nothing
+    case kanaria    // Kanaria only
+    case ios        // iOS Speech first, then Kanaria, then Haas
+    case haas       // Haas (on-device) only
+
+    static let defaultsKey = "sttRoute"
+    static var current: STTRoute {
+        STTRoute(rawValue: UserDefaults.standard.string(forKey: defaultsKey)
+            ?? "") ?? .auto
+    }
+    var label: String {
+        switch self {
+        case .auto: return "自動（並行）"
+        case .kanaria: return "Kanariaのみ（K70）"
+        case .ios: return "iOS標準優先"
+        case .haas: return "Haasのみ（端末内）"
+        }
+    }
+}
+
+/// First-non-empty-wins race between two transcription attempts.
+/// Thread-safe; the losing task is cancelled as soon as a winner lands,
+/// and the continuation resumes exactly once.
+private final class RaceState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [Task<Void, Never>] = []
+    private var finishedCount = 0
+    private var resumed = false
+    private let continuation: CheckedContinuation<String, Never>
+
+    init(continuation: CheckedContinuation<String, Never>) {
+        self.continuation = continuation
+    }
+
+    func start(_ attempt: @escaping @Sendable () async -> String?) {
+        let task = Task { [self] in
+            finish(await attempt())
+        }
+        lock.lock()
+        tasks.append(task)
+        let alreadyResumed = resumed
+        lock.unlock()
+        if alreadyResumed { task.cancel() }
+    }
+
+    private func finish(_ text: String?) {
+        lock.lock()
+        if resumed {
+            lock.unlock()
+            return
+        }
+        if let text {
+            resumed = true
+            let losers = tasks
+            lock.unlock()
+            losers.forEach { $0.cancel() }
+            continuation.resume(returning: text)
+            return
+        }
+        finishedCount += 1
+        let bothDone = finishedCount >= 2
+        if bothDone { resumed = true }
+        lock.unlock()
+        if bothDone {
+            continuation.resume(returning: "")
+        }
+    }
+}
+
+/// Pipeline phase for the main screen's status display.
+enum Phase: Equatable {
+    case idle
+    case recording
+    case transcribing
+    case waitingBridge
+    case playing
+    case error(String)
+}
+
+/// Owns the whole turn pipeline:
+///   PTT press -> record (AudioInputSource) -> transcribe (Speech)
+///   -> bridge (BridgeClient, mock fallback) -> play reply (ReplyPlayer)
+/// and the persisted turn history.
+@MainActor
+final class RingAppState: ObservableObject {
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var turns: [Turn] = []
+    @Published private(set) var lastTranscript: String?
+    @Published private(set) var micGranted = false
+    @Published private(set) var speechGranted = false
+    @Published private(set) var ringState: RingConnectionState = .searching
+
+    private let input: AudioInputSource = MicrophoneInput()
+    private let ring = RingBLE()
+    /// True while the current recording comes from the ring, so the PTT
+    /// button cannot end it early.
+    private var recordingFromRing = false
+    private let transcriber = SpeechTranscriber()
+    private let bridge = BridgeClient()
+    private let player = ReplyPlayer()
+    /// On-device Irodori voice (preferred route when the model is
+    /// downloaded). Exposed for the Settings screen.
+    let voice = IrodoriVoice()
+    /// On-device Haas transcription (offline insurance when the model
+    /// is downloaded). Exposed for the Settings screen.
+    let haas = HaasTranscriber()
+    /// Identifies the current reply playback so resetToIdle() can abort
+    /// the sentence loop instead of speaking the rest of the reply.
+    private var playbackToken: UUID?
+
+    private static let turnsDefaultsKey = "turns.v1"
+
+    /// Turn currently waiting on the bridge. Kept so polling can resume
+    /// after the app has been backgrounded (the bridge holds the result
+    /// server-side for 15 minutes).
+    private var pendingTurnId: String?
+    private var pendingUserText: String?
+    private var isPolling = false
+
+    init() {
+        loadTurns()
+        ring.onStateChange = { [weak self] state in
+            Task { @MainActor [weak self] in self?.ringState = state }
+        }
+        ring.onRecordingStarted = { [weak self] in
+            Task { @MainActor [weak self] in self?.ringRecordingStarted() }
+        }
+        ring.onRecordingFinished = { [weak self] url in
+            Task { @MainActor [weak self] in self?.ringRecordingFinished(url) }
+        }
+        ring.onRecordingCancelled = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.recordingFromRing else { return }
+                self.recordingFromRing = false
+                self.player.stopKeepAlive()
+                self.phase = .idle
+            }
+        }
+        ringState = ring.state
+        // Warm the on-device voice so the first reply does not pay the
+        // Core ML first-load cost. Foreground launches only: a BLE wake
+        // while asleep should not compete with recording/transcription.
+        if UIApplication.shared.applicationState == .active {
+            voice.preload()
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.resumePendingTurnIfNeeded()
+            }
+        }
+    }
+
+    // MARK: - Permissions
+
+    func requestPermissions() async {
+        micGranted = await MicrophoneInput.requestPermission()
+        speechGranted = await SpeechTranscriber.requestAuthorization() == .authorized
+    }
+
+    /// Mic is always required. Speech authorization is only required
+    /// when the iOS recognizer may run; Kanaria-only and Haas-only
+    /// work without it.
+    var permissionsOK: Bool {
+        micGranted && (speechGranted
+            || STTRoute.current == .kanaria
+            || STTRoute.current == .haas)
+    }
+
+    // MARK: - PTT
+
+    func beginRecording() {
+        guard phase == .idle, !recordingFromRing else { return }
+        AudioSessionCoordinator.shared.beginRingTurn()
+        do {
+            try input.startRecording()
+            phase = .recording
+        } catch {
+            AudioSessionCoordinator.shared.endRingTurn()
+            phase = .error(error.localizedDescription)
+        }
+    }
+
+    func finishRecordingAndSend() {
+        guard phase == .recording, !recordingFromRing else { return }
+        guard let fileURL = input.stopRecording() else {
+            phase = .idle
+            AudioSessionCoordinator.shared.endRingTurn()
+            return
+        }
+        transcribeAndSend(fileURL: fileURL)
+    }
+
+    // MARK: - Ring (BLE) input
+
+    private func ringRecordingStarted() {
+        guard phase == .idle || isErrorPhase else { return }
+        AudioSessionCoordinator.shared.beginRingTurn()
+        recordingFromRing = true
+        phase = .recording
+        // Keep the app alive from the very start of the utterance so the
+        // whole turn completes even with the phone asleep: BLE wake ->
+        // recording -> transcription -> bridge polling -> reply playback.
+        player.startKeepAlive()
+    }
+
+    private func ringRecordingFinished(_ fileURL: URL) {
+        guard recordingFromRing else { return }
+        recordingFromRing = false
+        transcribeAndSend(fileURL: fileURL)
+    }
+
+    private var isErrorPhase: Bool {
+        if case .error = phase { return true }
+        return false
+    }
+
+    /// Shared pipeline for both inputs: transcribe -> bridge -> play.
+    private func transcribeAndSend(fileURL: URL) {
+        phase = .transcribing
+        Task {
+            do {
+                let text = try await transcribe(fileURL: fileURL)
+                guard !text.isEmpty else {
+                    player.stopKeepAlive()
+                    AudioSessionCoordinator.shared.endRingTurn()
+                    phase = .error("聞き取れませんでした。もう一度お試しください。")
+                    return
+                }
+                lastTranscript = text
+                phase = .waitingBridge
+                guard let turnId = await bridge.startTurn(text: text) else {
+                    finishTurn(userText: text, response: BridgeClient.mock(for: text))
+                    return
+                }
+                pendingTurnId = turnId
+                pendingUserText = text
+                // The bridge takes about two minutes; use the wait to
+                // warm the on-device voice for the reply.
+                voice.preload()
+                // Keep the app alive in the background so polling
+                // continues and the reply can play even if the user
+                // switches apps while waiting.
+                player.startKeepAlive()
+                await awaitPendingResult()
+            } catch {
+                player.stopKeepAlive()
+                AudioSessionCoordinator.shared.endRingTurn()
+                phase = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Transcribe with the configured route. Auto runs iOS Speech and
+    /// Kanaria in parallel and takes the first non-empty result: in
+    /// quiet places iOS Speech returns almost immediately, while in
+    /// station noise it hears nothing and the slower Kanaria result
+    /// wins instead of serializing the two waits. The loser is
+    /// cancelled. Only when both heard nothing does the on-device
+    /// Haas engine run, as offline insurance (K70 unreachable and iOS
+    /// Speech lost in noise); it is not a third racer because its
+    /// blocking call cannot be cancelled and would keep consuming
+    /// CPU/memory as a loser. Haas returns nil instantly when its
+    /// model is not downloaded, so the fallback is free until then.
+    private func transcribe(fileURL: URL) async throws -> String {
+        func viaKanaria() async -> String? {
+            await bridge.transcribe(fileURL: fileURL)
+        }
+        func viaIOS() async -> String? {
+            let text = try? await transcriber.transcribe(fileURL: fileURL)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return (text?.isEmpty ?? true) ? nil : text
+        }
+        func viaHaas() async -> String? {
+            await haas.transcribe(fileURL: fileURL)
+        }
+        switch STTRoute.current {
+        case .auto:
+            let raced = await Self.raceTranscribers(viaKanaria, viaIOS)
+            if !raced.isEmpty { return raced }
+            return await viaHaas() ?? ""
+        case .kanaria:
+            return await viaKanaria() ?? ""
+        case .ios:
+            if let text = await viaIOS() { return text }
+            if let text = await viaKanaria() { return text }
+            return await viaHaas() ?? ""
+        case .haas:
+            return await viaHaas() ?? ""
+        }
+    }
+
+    /// Race two transcription attempts; first non-empty result wins and
+    /// cancels the other. Empty string only when both heard nothing.
+    private static func raceTranscribers(
+        _ first: @escaping @Sendable () async -> String?,
+        _ second: @escaping @Sendable () async -> String?
+    ) async -> String {
+        await withCheckedContinuation { continuation in
+            let state = RaceState(continuation: continuation)
+            state.start(first)
+            state.start(second)
+        }
+    }
+
+    /// Poll the bridge for the pending turn's result and finish the turn.
+    /// Safe to re-enter after a foreground return: if the earlier polling
+    /// task died while suspended, this starts a fresh one for the same
+    /// turnId.
+    private func awaitPendingResult() async {
+        guard let turnId = pendingTurnId, let userText = pendingUserText,
+              !isPolling else { return }
+        isPolling = true
+        let response = await bridge.pollResult(
+            turnId: turnId,
+            deadline: Date().addingTimeInterval(360)
+        )
+        isPolling = false
+        guard pendingTurnId == turnId else { return } // superseded / reset
+        pendingTurnId = nil
+        pendingUserText = nil
+        if let response {
+            finishTurn(userText: userText, response: response)
+        } else if Task.isCancelled {
+            // Suspended or cancelled mid-wait: stay in .waitingBridge; the
+            // foreground observer re-enters polling.
+            pendingTurnId = turnId
+            pendingUserText = userText
+        } else {
+            finishTurn(userText: userText, response: BridgeClient.mock(for: userText))
+        }
+    }
+
+    private func resumePendingTurnIfNeeded() {
+        guard phase == .waitingBridge, pendingTurnId != nil, !isPolling else { return }
+        Task { await awaitPendingResult() }
+    }
+
+    /// Play a finished response and record it in the history.
+    ///
+    /// Voice routes, in order: on-device Irodori synthesis (sentence by
+    /// sentence, chorus applied), bridge PCM from K70, iOS standard TTS.
+    /// If on-device synthesis fails before anything was spoken, the whole
+    /// reply falls through to the next route; if it fails part-way, only
+    /// the unspoken remainder is read by the iOS voice.
+    private func finishTurn(userText: String, response: BridgeResponse) {
+        AudioSessionCoordinator.shared.ringTurnEnteredReplyPhase()
+        phase = .playing
+        let token = UUID()
+        playbackToken = token
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let kind = await self.speak(response, token: token)
+            let stopped = self.playbackToken != token
+            if !stopped { self.playbackToken = nil }
+            let turn = Turn(
+                id: UUID(),
+                date: Date(),
+                userText: userText,
+                replyText: response.replyText,
+                usedMock: response.isMock,
+                usedJarvisAudio: kind != .iosTTS,
+                voiceRoute: kind.rawValue
+            )
+            self.turns.insert(turn, at: 0)
+            self.saveTurns()
+            if !stopped, self.phase == .playing {
+                self.phase = .idle
+                self.player.stopKeepAlive()
+                AudioSessionCoordinator.shared.endRingTurn()
+            }
+        }
+    }
+
+    private func speak(_ response: BridgeResponse, token: UUID) async -> PlaybackKind {
+        if voice.available {
+            let sentences = IrodoriVoice.sentences(from: response.replyText)
+            var spoken = 0
+            for sentence in sentences {
+                guard playbackToken == token else { return .irodori }
+                do {
+                    var samples = try await voice.synthesize(sentence)
+                    if voice.chorusEnabled {
+                        // Chorus is a per-sample loop; keep it off the
+                        // main thread (-Onone build).
+                        samples = await Task.detached(priority: .userInitiated) {
+                            ChorusEffect.processed(samples, sampleRate: 48_000)
+                        }.value
+                    }
+                    guard playbackToken == token else { return .irodori }
+                    let played = await player.playFloatSamplesAndWait(
+                        samples, sampleRate: 48_000, rate: voice.playbackSpeed)
+                    guard played else {
+                        // Interrupted (stop button) or playback failure.
+                        if playbackToken != token { return .irodori }
+                        break
+                    }
+                    spoken += 1
+                } catch {
+                    break
+                }
+            }
+            if spoken == sentences.count, !sentences.isEmpty {
+                return .irodori
+            }
+            if spoken > 0 {
+                let remainder = sentences[spoken...].joined()
+                if playbackToken == token {
+                    await player.playTextAndWait(remainder)
+                }
+                return .irodori
+            }
+            // Nothing spoken yet: fall through to bridge PCM / iOS TTS.
+        }
+        guard playbackToken == token else { return .iosTTS }
+        return await player.playAndWait(response)
+    }
+
+    /// Settings test: speak a sample sentence with the on-device voice.
+    func testIrodoriVoice() {
+        guard phase == .idle, voice.available else { return }
+        finishTurn(
+            userText: "（音声テスト）",
+            response: BridgeResponse(
+                replyText: "おはようございます。システムは正常に稼働しています。"
+                    + "端末内ジャービス声のテストです。",
+                audioBase64: nil, isMock: false))
+    }
+
+    /// Dismiss an error banner / stop any ongoing playback.
+    func resetToIdle() {
+        playbackToken = nil
+        player.stop()
+        player.stopKeepAlive()
+        AudioSessionCoordinator.shared.endRingTurn()
+        pendingTurnId = nil
+        pendingUserText = nil
+        phase = .idle
+    }
+
+    // MARK: - History
+
+    func deleteTurns(at offsets: IndexSet) {
+        turns.remove(atOffsets: offsets)
+        saveTurns()
+    }
+
+    private func loadTurns() {
+        guard let data = UserDefaults.standard.data(forKey: Self.turnsDefaultsKey),
+              let decoded = try? JSONDecoder().decode([Turn].self, from: data)
+        else { return }
+        turns = decoded
+    }
+
+    private func saveTurns() {
+        if let data = try? JSONEncoder().encode(turns) {
+            UserDefaults.standard.set(data, forKey: Self.turnsDefaultsKey)
+        }
+    }
+}

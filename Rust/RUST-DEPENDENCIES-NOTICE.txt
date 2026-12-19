@@ -1,0 +1,524 @@
+Haas Voice for Android - Third-Party Rust Software Notices
+====================================================================
+
+This file lists the Rust software compiled into the native library of
+Haas Voice for Android (lib/arm64-v8a/libhaas_android.so), with the
+copyright notices and license terms that apply to it.
+
+The crate list is the normal (non-dev, non-build) dependency graph of
+the haas-jni crate for the aarch64-linux-android target, as reported by
+cargo tree with the locked Cargo.lock. The standard library is from Rust
+1.100.1.
+
+Where a crate is offered under a choice of licenses, the license used
+for this distribution is named after "used under". The full text of the
+Apache License, Version 2.0 is provided in the accompanying file
+Apache-2.0.txt. The other license texts are reproduced in section 5 of
+this file. None of the crates below contains a NOTICE file.
+
+Contents
+  1. Rust standard library
+  2. Crates used under the Apache License, Version 2.0 (29)
+  3. Crates used under the MIT License (4)
+  4. Build-time only crates (10)
+  5. License texts
+     5.1 MIT License
+     5.2 Unicode License v3
+     5.3 LLVM Exceptions to the Apache 2.0 License
+     5.4 rust-lang/libm notices
+
+--------------------------------------------------------------------
+1. Rust standard library
+--------------------------------------------------------------------
+
+Rust standard library 1.100.1 for aarch64-linux-android
+    Components: core, alloc, std, compiler_builtins, std_detect, unwind,
+                the panic runtime and the rustc-std-workspace shims
+    License: Apache-2.0 OR MIT; used under Apache-2.0
+    Copyright: The Rust Project Developers
+               (see https://thanks.rust-lang.org)
+    Source: https://github.com/rust-lang/rust
+
+Parts of the standard library with their own notices:
+
+  - library/backtrace
+    License: Apache-2.0 OR MIT; used under Apache-2.0
+    Copyright 2014 Alex Crichton
+
+  - library/std/src/sync/mpmc
+    License: Apache-2.0 OR MIT; used under Apache-2.0
+    Copyright 2019 The Crossbeam Project Developers
+
+  - library/core/src/unicode (Unicode data tables)
+    License: Unicode-3.0 (see section 5.2)
+    Copyright 1991-2024 Unicode, Inc.
+
+  - Code derived from LLVM, such as the compiler_builtins port of LLVM
+    compiler-rt
+    License: Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT);
+             used under Apache-2.0 with the LLVM exception (see section
+             5.3)
+    Copyright 2003-2019 University of Illinois at Urbana-Champaign
+
+  - compiler_builtins math routines (rust-lang/libm)
+    License: MIT (see sections 5.1 and 5.4)
+    Copyright (c) 2018 Jorge Aparicio
+    Copyright © 2005-2020 Rich Felker, et al. (musl libc)
+    Copyright (c) 2021-2022 Alexei Sibidanov (CORE-MATH)
+    Copyright (C) 1993 by Sun Microsystems, Inc. (FreeBSD msun)
+
+Crates from crates.io that are built into the standard library for this
+target:
+
+addr2line 0.27.1
+    License: Apache-2.0 OR MIT; used under Apache-2.0
+    Copyright (c) 2016-2018 The gimli Developers
+    Source: https://github.com/gimli-rs/addr2line
+
+adler2 2.0.1
+    License: 0BSD OR MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (C) Jonas Schievink
+    Source: https://github.com/oyvindln/adler2
+
+cfg-if 1.0.4
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2014 Alex Crichton
+    Source: https://github.com/rust-lang/cfg-if
+
+gimli 0.34.0
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2015 The Rust Project Developers
+    Copyright 2016 The rust-dwarf Developers
+    Source: https://github.com/gimli-rs/gimli
+
+hashbrown 0.17.1
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2016 Amanieu d'Antras
+    Source: https://github.com/rust-lang/hashbrown
+
+libc 0.2.189
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) The Rust Project Developers
+    Source: https://github.com/rust-lang/libc
+
+memchr 2.8.3
+    License: Unlicense OR MIT; used under MIT
+    Copyright (c) 2015 Andrew Gallant
+    Source: https://github.com/BurntSushi/memchr
+
+miniz_oxide 0.9.1
+    License: MIT OR Zlib OR Apache-2.0; used under Apache-2.0
+    Copyright 2013-2014 RAD Game Tools and Valve Software
+    Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+    Copyright (c) 2017 Frommi
+    Copyright (c) 2017-2024 oyvindln
+    Copyright (c) 2020 Frommi
+    Source: https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
+
+object 0.39.1
+    License: Apache-2.0 OR MIT; used under Apache-2.0
+    Copyright (c) 2015 The Gimli Developers
+    Source: https://github.com/gimli-rs/object
+
+rustc-demangle 0.1.28
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2014 Alex Crichton
+    Source: https://github.com/rust-lang/rustc-demangle
+
+--------------------------------------------------------------------
+2. Crates used under the Apache License, Version 2.0
+--------------------------------------------------------------------
+
+The full license text is in Apache-2.0.txt. Crates that also offer other
+licenses are used under the Apache License, Version 2.0 in this
+distribution.
+
+cesu8 1.1.0
+    License: Apache-2.0 OR MIT; used under Apache-2.0
+    Copyright 2012-2014 The Rust Project Developers and Eric Kidd
+    Note: Parts are adapted from the Rust core library
+          (src/libcore/str.rs).
+    Source: https://github.com/emk/cesu8-rs
+
+cfg-if 1.0.5
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2014 Alex Crichton
+    Source: https://github.com/rust-lang/cfg-if
+
+crossbeam-deque 0.8.8
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2019 The Crossbeam Project Developers
+    Source: https://github.com/crossbeam-rs/crossbeam
+
+crossbeam-epoch 0.9.21
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2019 The Crossbeam Project Developers
+    Source: https://github.com/crossbeam-rs/crossbeam
+
+crossbeam-utils 0.8.23
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2019 The Crossbeam Project Developers
+    Source: https://github.com/crossbeam-rs/crossbeam
+
+either 1.19.0
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2015
+    Source: https://github.com/rayon-rs/either
+
+half 2.7.1
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: Kathryn Long
+    Source: https://github.com/VoidStarKat/half-rs
+
+itoa 1.0.19
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay
+    Source: https://github.com/dtolnay/itoa
+
+jni 0.21.1
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors
+    Source: https://github.com/jni-rs/jni-rs
+
+jni-sys 0.3.1
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2015 The rust-jni-sys Developers
+    Source: https://github.com/jni-rs/jni-sys
+
+jni-sys 0.4.1
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2015 The rust-jni-sys Developers
+    Source: https://github.com/jni-rs/jni-sys
+
+libc 0.2.191
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) The Rust Project Developers
+    Source: https://github.com/rust-lang/libc
+
+log 0.4.35
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2014 The Rust Project Developers
+    Source: https://github.com/rust-lang/log
+
+memmap2 0.9.12
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2020 Yevhenii Reizner
+    Copyright (c) 2015 Dan Burkert
+    Source: https://github.com/RazrFalcon/memmap2-rs
+
+num-complex 0.4.6
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2014 The Rust Project Developers
+    Source: https://github.com/rust-num/num-complex
+
+num-integer 0.1.47
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2014 The Rust Project Developers
+    Source: https://github.com/rust-num/num-integer
+
+num-traits 0.2.19
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2014 The Rust Project Developers
+    Source: https://github.com/rust-num/num-traits
+
+primal-check 0.3.4
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2014 Huon Wilson
+    Source: https://github.com/huonw/primal
+
+rayon 1.12.0
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2010 The Rust Project Developers
+    Source: https://github.com/rayon-rs/rayon
+
+rayon-core 1.13.0
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2010 The Rust Project Developers
+    Source: https://github.com/rayon-rs/rayon
+
+rustfft 6.4.1
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2015 The RustFFT Developers
+    Source: https://github.com/ejmahler/RustFFT
+
+serde 1.0.230
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: Erick Tryzelaar, David Tolnay
+    Source: https://github.com/serde-rs/serde
+
+serde_core 1.0.230
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: Erick Tryzelaar, David Tolnay
+    Source: https://github.com/serde-rs/serde
+
+serde_json 1.0.157
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Source: https://github.com/serde-rs/json
+
+strength_reduce 0.2.4
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2015 The RustFFT Developers
+    Source: http://github.com/ejmahler/strength_reduce
+
+thiserror 1.0.69
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay
+    Source: https://github.com/dtolnay/thiserror
+
+thiserror 2.0.21
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay
+    Source: https://github.com/dtolnay/thiserror
+
+transpose 0.2.3
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Copyright (c) 2022 The transpose Developers
+    Source: https://github.com/ejmahler/transpose
+
+zerocopy 0.8.66
+    License: BSD-2-Clause OR Apache-2.0 OR MIT; used under Apache-2.0
+    Copyright 2019 The Fuchsia Authors.
+    Copyright 2023 The Fuchsia Authors
+    Source: https://github.com/google/zerocopy
+
+--------------------------------------------------------------------
+3. Crates used under the MIT License
+--------------------------------------------------------------------
+
+The MIT License text is reproduced in section 5.1.
+
+bytes 1.12.2
+    License: MIT; used under MIT
+    Copyright (c) 2018 Carl Lerche
+    Source: https://github.com/tokio-rs/bytes
+
+combine 4.6.10
+    License: MIT; used under MIT
+    Copyright (c) 2015 Markus Westerlind
+    Source: https://github.com/Marwes/combine
+
+memchr 2.8.4
+    License: Unlicense OR MIT; used under MIT
+    Copyright (c) 2015 Andrew Gallant
+    Source: https://github.com/BurntSushi/memchr
+
+zmij 1.0.23
+    License: MIT; used under MIT
+    Authors: David Tolnay
+    Note: This Rust implementation is a line-by-line port of Victor
+          Zverovich's C++ implementation of Żmij
+          (https://github.com/vitaut/zmij).
+    Source: https://github.com/dtolnay/zmij
+
+--------------------------------------------------------------------
+4. Build-time only crates
+--------------------------------------------------------------------
+
+These crates are procedural macros and their dependencies. They run on
+the build machine while the library is compiled and are not linked into
+it. They are listed for completeness.
+
+jni-sys-macros 0.4.1
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: Robert Bragg
+    Source: https://github.com/jni-rs/jni-sys
+
+proc-macro2 1.0.107
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay, Alex Crichton
+    Source: https://github.com/dtolnay/proc-macro2
+
+quote 1.0.47
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay
+    Source: https://github.com/dtolnay/quote
+
+serde_derive 1.0.230
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: Erick Tryzelaar, David Tolnay
+    Source: https://github.com/serde-rs/serde
+
+syn 2.0.119
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay
+    Source: https://github.com/dtolnay/syn
+
+syn 3.0.10
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay
+    Source: https://github.com/dtolnay/syn
+
+thiserror-impl 1.0.69
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay
+    Source: https://github.com/dtolnay/thiserror
+
+thiserror-impl 2.0.21
+    License: MIT OR Apache-2.0; used under Apache-2.0
+    Authors: David Tolnay
+    Source: https://github.com/dtolnay/thiserror
+
+unicode-ident 1.0.27
+    License: (MIT OR Apache-2.0) AND Unicode-3.0; used under Apache-2.0
+             AND Unicode-3.0
+    Copyright © 1991-2023 Unicode, Inc.
+    Note: Contains data tables derived from the Unicode Character
+          Database, licensed under the Unicode License v3 (section 5.2).
+    Source: https://github.com/dtolnay/unicode-ident
+
+zerocopy-derive 0.8.66
+    License: BSD-2-Clause OR Apache-2.0 OR MIT; used under Apache-2.0
+    Copyright 2019 The Fuchsia Authors.
+    Copyright 2023 The Fuchsia Authors
+    Source: https://github.com/google/zerocopy
+
+--------------------------------------------------------------------
+5. License texts
+--------------------------------------------------------------------
+
+5.1 MIT License
+
+The following copyright notices apply to the components used under the
+MIT License:
+
+  - bytes 1.12.2:
+    Copyright (c) 2018 Carl Lerche
+  - combine 4.6.10:
+    Copyright (c) 2015 Markus Westerlind
+  - memchr 2.8.4 and memchr 2.8.3 (standard library):
+    Copyright (c) 2015 Andrew Gallant
+  - zmij 1.0.23:
+    Rust port by David Tolnay
+    Original C++ implementation of Żmij (https://github.com/vitaut/zmij):
+    Copyright (c) 2025 Victor Zverovich
+  - compiler_builtins math routines (rust-lang/libm): see section 5.4
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+5.2 Unicode License v3
+
+Applies to the Unicode data tables in the Rust core library (Copyright ©
+1991-2024 Unicode, Inc.) and in unicode-ident (Copyright © 1991-2023
+Unicode, Inc.). The text below is the copy distributed with the Rust
+standard library.
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+5.3 LLVM Exceptions to the Apache 2.0 License
+
+---- LLVM Exceptions to the Apache 2.0 License ----
+
+   As an exception, if, as a result of your compiling your source code, portions
+   of this Software are embedded into an Object form of such source code, you
+   may redistribute such embedded portions in such Object form without complying
+   with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+   In addition, if you combine or link compiled forms of this Software with
+   software that is licensed under the GPLv2 ("Combined Software") and if a
+   court of competent jurisdiction determines that the patent provision (Section
+   3), the indemnity provision (Section 9) or other Section of the License
+   conflicts with the conditions of the GPLv2, you may retroactively and
+   prospectively choose to deem waived or otherwise exclude such Section(s) of
+   the License, but only in their entirety and only with respect to the Combined
+   Software.
+
+5.4 rust-lang/libm notices
+
+The math routines in compiler_builtins come from rust-lang/libm, which
+is available under the MIT License (section 5.1). Its LICENSE.txt
+states:
+
+This Rust library contains the following copyrights:
+
+    Copyright (c) 2018 Jorge Aparicio
+
+Portions of this software are derived from third-party works licensed under
+terms compatible with the above MIT license:
+
+* musl libc https://www.musl-libc.org/. This library contains the following
+  copyright:
+
+      Copyright © 2005-2020 Rich Felker, et al.
+
+* The CORE-MATH project https://core-math.gitlabpages.inria.fr/. CORE-MATH
+  routines are available under the MIT license on a per-file basis.
+
+The musl libc COPYRIGHT file also includes the following notice relevant to
+math portions of the library:
+
+------------------------------------------------------------------------------
+Much of the math library code (src/math/* and src/complex/*) is
+Copyright © 1993,2004 Sun Microsystems or
+Copyright © 2003-2011 David Schultz or
+Copyright © 2003-2009 Steven G. Kargl or
+Copyright © 2003-2009 Bruce D. Evans or
+Copyright © 2008 Stephen L. Moshier or
+Copyright © 2017-2018 Arm Limited
+and labelled as such in comments in the individual source files. All
+have been licensed under extremely permissive terms.
+------------------------------------------------------------------------------
+
+Copyright notices are retained in src/* files where relevant.
+
+Notice from the FreeBSD msun sources (as retained in rust-lang/libm):
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.

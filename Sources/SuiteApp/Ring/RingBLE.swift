@@ -39,8 +39,10 @@ enum RingConnectionState: Equatable {
 /// events after the system kills it (a manual force-quit still requires
 /// opening the app once, which is an iOS rule).
 final class RingBLE: NSObject {
-    static let serviceUUID = CBUUID(string: "0e80d481-60be-4afc-a86f-68710359f488")
-    static let characteristicUUID = CBUUID(string: "f002c577-5236-4b2c-bebc-7cdc75d87bfc")
+    // CBUUID is not Sendable; these are immutable constants created once
+    // at class load and never mutated, so the unsafe annotation is sound.
+    nonisolated(unsafe) static let serviceUUID = CBUUID(string: "0e80d481-60be-4afc-a86f-68710359f488")
+    nonisolated(unsafe) static let characteristicUUID = CBUUID(string: "f002c577-5236-4b2c-bebc-7cdc75d87bfc")
 
     var onStateChange: ((RingConnectionState) -> Void)?
     var onRecordingStarted: (() -> Void)?

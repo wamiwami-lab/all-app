@@ -1,0 +1,4 @@
+module HaasFFI {
+    header "haas.h"
+    export *
+}

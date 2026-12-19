@@ -1,0 +1,35 @@
+Haas Voice for Android
+© 2026 Studio Yebisu
+
+アプリのライセンス
+Haas Voice for Android と Rust 推論エンジンは Apache License 2.0 で公開しています。概要は Terms.txt、ライセンス全文は Apache-2.0.txt をご覧ください。
+
+Haas-ja-v1.0 と三値版モデル
+原版の提供元　Third Intelligence
+https://huggingface.co/third-intelligence/Haas-ja-v1.0/tree/660728d39019e5e065046154beca44ac9a66a540
+三値版の作成・配布　Studio Yebisu
+https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary/tree/ca524571ffb88d048abf3fba3211e2e2d1fad9e4
+
+Studio Yebisu は原版の重みを三値化し、知識蒸留による調整と格納形式の変更を行いました。非公式の派生版です。アプリは音声認識モデルを初回に別途ダウンロードするか、端末上のファイルから取り込みます。APK にモデルの重みは含まれません。
+
+原版の重みと推論コード、三値版の重みと Hugging Face に同梱の Python コードには Apache License 2.0 が適用されます。全文は同梱の Apache-2.0.txt をご覧ください。
+https://www.apache.org/licenses/LICENSE-2.0
+
+Modified by Studio Yebisu. This unofficial derivative of Haas-ja-v1.0 by Third Intelligence uses ternary quantization, distillation and a different weight storage format. The original weights and inference code, the ternary weights and their published Python scripts remain under Apache License 2.0 (see Apache-2.0.txt).
+
+モデルファイル　haas-ja-ternary.safetensors
+サイズ　174,627,045 bytes
+SHA-256　d213d05ce39b86a345ed165eec036d3620b040c0945ca66508297b98d3b5d84f
+
+三値版の調整と評価に使用したデータ
+Google FLEURS 日本語（CC BY 4.0）
+Alexis Conneau et al. (2022), FLEURS: Few-shot Learning Evaluation of Universal Representations of Speech
+https://arxiv.org/abs/2205.12446
+https://huggingface.co/datasets/google/fleurs
+https://creativecommons.org/licenses/by/4.0/
+学習用音声を切り出して蒸留に使用しました。音声データは APK と公開ソースに含まれません。
+
+第三者ライブラリ
+Android / JVM　android.txt
+Rust　rust.txt
+Apache License, Version 2.0　Apache-2.0.txt

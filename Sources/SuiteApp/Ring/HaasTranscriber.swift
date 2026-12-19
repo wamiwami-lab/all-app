@@ -32,8 +32,8 @@ final class HaasTranscriber: ObservableObject {
     static let modelURL = URL(string:
         "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary"
         + "/resolve/main/haas-ja-ternary.safetensors")!
-    static let expectedBytes: UInt64 = 174_627_045
-    static let expectedSHA256 =
+    nonisolated static let expectedBytes: UInt64 = 174_627_045
+    nonisolated static let expectedSHA256 =
         "d213d05ce39b86a345ed165eec036d3620b040c0945ca66508297b98d3b5d84f"
 
     @Published private(set) var installed = false

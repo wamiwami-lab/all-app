@@ -19,7 +19,7 @@ import Foundation
 /// `keepAliveSuppressed` from wherever it runs, so the shared flags are
 /// lock-guarded instead. The pause/resume handlers themselves are
 /// invoked on the main actor.
-final class AudioSessionCoordinator {
+final class AudioSessionCoordinator: @unchecked Sendable {
     static let shared = AudioSessionCoordinator()
 
     enum Owner {

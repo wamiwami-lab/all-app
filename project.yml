@@ -102,6 +102,19 @@ targets:
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Manual
+        # Unsigned CI build: the all-app workflow file currently in
+        # GitHub is missing the CODE_SIGNING_*=NO command-line flags
+        # (dropped when it was created via a prefilled web link), which
+        # made xcodebuild demand a provisioning profile. Pin the same
+        # settings here so the build is unsigned regardless of flags.
+        # SideStore re-signs the IPA on install anyway.
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        # The remote workflow is also missing -derivedDataPath build;
+        # its Package step searches under build/ for the .app. Redirect
+        # build products there via BUILD_DIR instead.
+        BUILD_DIR: $(SRCROOT)/build
         # Haas-ja on-device transcription: Rust/haas-ffi builds
         # libhaas_ffi.a in CI into Rust/lib/ (see Rust/CI-UPDATE.md).
         HEADER_SEARCH_PATHS:
@@ -117,3 +130,20 @@ targets:
           - $(inherited)
           - -Xcc
           - -fmodule-map-file=$(SRCROOT)/Rust/haas-ffi/include/module.modulemap
+    # Compensation for the remote workflow's Package step, whose zip
+    # lines were dropped in the prefilled-link creation: produce
+    # SuiteApp-unsigned.ipa at the repo root during the build itself,
+    # which is the path the upload-artifact step expects. If the
+    # workflow is later fixed via the web editor, its Package step
+    # simply rebuilds the same IPA and this is redundant but harmless.
+    postBuildScripts:
+      - name: Package unsigned IPA
+        script: |
+          set -e
+          IPA_TMP=$(mktemp -d)
+          mkdir -p "$IPA_TMP/Payload"
+          cp -R "${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}" "$IPA_TMP/Payload/"
+          rm -f "${SRCROOT}/SuiteApp-unsigned.ipa"
+          (cd "$IPA_TMP" && /usr/bin/zip -qry "${SRCROOT}/SuiteApp-unsigned.ipa" Payload)
+          rm -rf "$IPA_TMP"
+          ls -lh "${SRCROOT}/SuiteApp-unsigned.ipa"

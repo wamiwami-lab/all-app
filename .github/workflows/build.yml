@@ -1,0 +1,79 @@
+name: Build unsigned IPA
+
+# Builds the unified SuiteApp (Music + Camera + Ring) on a macOS runner
+# WITHOUT any signing identity and packages the .app into an unsigned
+# .ipa (Payload layout). Install via SideStore / AltStore (free Apple
+# ID, 7-day resign). One bundle = one of the three free-account slots.
+#
+# Combined from the three standalone workflows: music's icon step,
+# ring's Rust/Haas FFI build step.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          NEWEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Selecting $NEWEST"
+          sudo xcode-select -s "$NEWEST/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Render app icon
+        run: swift Tools/render_icon.swift "Sources/SuiteApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+
+      # Haas-ja on-device transcription: build the Rust FFI staticlib
+      # for the device target and place it where project.yml links
+      # against (Rust/lib/libhaas_ffi.a). Must run before xcodebuild.
+      - name: Install Rust (iOS target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Build Haas FFI staticlib
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        run: |
+          cargo build --release --locked \
+            --target aarch64-apple-ios -p haas-ffi \
+            --manifest-path Rust/Cargo.toml
+          mkdir -p Rust/lib
+          cp Rust/target/aarch64-apple-ios/release/libhaas_ffi.a Rust/lib/
+          ls -lh Rust/lib/libhaas_ffi.a
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build (unsigned, generic iOS device)
+        run: |
+          xcodebuild \
+            -project SuiteApp.xcodeproj \
+            -scheme SuiteApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS'
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find build -name 'SuiteApp.app' -type d | head -1)
+          echo "Packaging $APP"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          ls -lh Rust/lib/libhaas_ffi.a
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SuiteApp-unsigned-ipa
+          path: SuiteApp-unsigned.ipa

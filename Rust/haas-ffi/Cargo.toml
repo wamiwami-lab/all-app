@@ -1,0 +1,14 @@
+[package]
+name = "haas-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "C FFI wrapper (staticlib) around the vendored haas-core engine for RingApp on iOS"
+
+[lib]
+name = "haas_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+haas-core = { path = "../haas-core" }

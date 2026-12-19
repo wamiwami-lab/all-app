@@ -1,0 +1,8 @@
+build/
+Payload/
+*.ipa
+*.xcodeproj
+Rust/target/
+Rust/lib/*.a
+Sources/SuiteApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+.DS_Store

@@ -1,0 +1,33 @@
+# Rust workspace for the on-device Haas-ja transcription engine.
+#
+# haas-core is vendored verbatim from Haas-Voice
+# (github.com/yebisu0529-ship-it/Haas-Voice, commit da19dd1,
+# source/crates/haas-core, Apache-2.0). See README.md in this directory
+# for provenance and the update procedure. haas-ffi is RingApp's own
+# thin C FFI wrapper (staticlib) around it.
+#
+# Build for iOS (CI, macOS runner):
+#   rustup target add aarch64-apple-ios
+#   cargo build --release --locked --target aarch64-apple-ios -p haas-ffi
+# then copy target/aarch64-apple-ios/release/libhaas_ffi.a to Rust/lib/
+# (the path project.yml links against). See CI-UPDATE.md.
+
+[workspace]
+resolver = "2"
+members = [
+    "haas-core",
+    "haas-ffi",
+]
+
+# haas-core's Cargo.toml uses `license.workspace = true`, as upstream.
+[workspace.package]
+license = "Apache-2.0"
+
+# Same release profile as upstream Haas-Voice. panic = "unwind" is
+# required: haas-ffi guards every FFI entry point with catch_unwind.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"

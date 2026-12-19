@@ -23,6 +23,9 @@ struct CameraRootView: View {
                 }
                 .tag(2)
         }
+        // The suite root hides its own tab bar; this feature's tab
+        // bar must stay visible (see SuiteApp.swift).
+        .toolbar(.visible, for: .tabBar)
         .tint(.teal)
     }
 }

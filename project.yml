@@ -111,10 +111,11 @@ targets:
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
-        # The remote workflow is also missing -derivedDataPath build;
-        # its Package step searches under build/ for the .app. Redirect
-        # build products there via BUILD_DIR instead.
-        BUILD_DIR: $(SRCROOT)/build
+        # NOTE: do not set BUILD_DIR here to satisfy the workflow's
+        # Package step: package targets (IrodoriTTSV5 etc.) keep their
+        # products in DerivedData while the app target would look in
+        # BUILD_DIR, breaking module lookup ("no such module"). The
+        # post-build script below copies the .app under build/ instead.
         # Haas-ja on-device transcription: Rust/haas-ffi builds
         # libhaas_ffi.a in CI into Rust/lib/ (see Rust/CI-UPDATE.md).
         HEADER_SEARCH_PATHS:
@@ -147,3 +148,10 @@ targets:
           (cd "$IPA_TMP" && /usr/bin/zip -qry "${SRCROOT}/SuiteApp-unsigned.ipa" Payload)
           rm -rf "$IPA_TMP"
           ls -lh "${SRCROOT}/SuiteApp-unsigned.ipa"
+          # The remote workflow's Package step runs
+          # `find build -name 'SuiteApp.app'` (its -derivedDataPath
+          # flag was also dropped). Stage a copy of the .app under
+          # build/ so that step finds it and succeeds.
+          mkdir -p "${SRCROOT}/build/Release-iphoneos"
+          rm -rf "${SRCROOT}/build/Release-iphoneos/${WRAPPER_NAME}"
+          cp -R "${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}" "${SRCROOT}/build/Release-iphoneos/"

@@ -46,7 +46,10 @@ private final class RecognitionTaskBox: @unchecked Sendable {
     }
 }
 
-final class SpeechTranscriber {
+/// Holds only an immutable SFSpeechRecognizer (a thread-safe API
+/// object); each call builds its own request/task. Called from the
+/// @MainActor app state under Swift 6 checking.
+final class SpeechTranscriber: @unchecked Sendable {
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ja-JP"))
 
     static func requestAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {

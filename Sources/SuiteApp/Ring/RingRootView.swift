@@ -20,6 +20,9 @@ struct RingRootView: View {
                     Label("設定", systemImage: "gearshape")
                 }
         }
+        // The suite root hides its own tab bar; this feature's tab
+        // bar must stay visible (see SuiteApp.swift).
+        .toolbar(.visible, for: .tabBar)
         .tint(.orange)
     }
 }

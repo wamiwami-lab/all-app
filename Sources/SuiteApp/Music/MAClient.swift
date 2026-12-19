@@ -437,7 +437,7 @@ actor MAClient {
             "search_query": .string(query),
             "limit": .number(Double(limit)),
         ])
-        return (r["tracks"]?.array ?? []).compactMap(MATrack.init).map { t in
+        let mapped = (r["tracks"]?.array ?? []).compactMap(MATrack.init).map { t in
             var t = t
             t.imageURL = absolutize(t.imageURL)
             if let url = t.imageURL {
@@ -447,6 +447,13 @@ actor MAClient {
             }
             return t
         }
+        // Collapse only exact-uri duplicates: MATrack.id is the uri,
+        // so a repeated uri is the same row twice and breaks list
+        // identity. The same song under a different uri (another
+        // provider/release) is a distinct entry and stays — no
+        // re-ranking or cross-release de-duplication (see above).
+        var seen = Set<String>()
+        return mapped.filter { seen.insert($0.uri).inserted }
     }
 
     func playlists(limit: Int = 100) async throws -> [MAPlaylist] {

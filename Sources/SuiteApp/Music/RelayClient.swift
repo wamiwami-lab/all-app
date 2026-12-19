@@ -36,7 +36,33 @@ final class RelayClient: Sendable {
         let (data, _) = try await URLSession.shared.data(from: url)
         let raw = try JSONSerialization.jsonObject(with: data)
         let root = JSONValue.from(raw)
-        return (root["results"]?.array ?? []).compactMap { DirectTrack(relayJSON: $0) }
+        let tracks = (root["results"]?.array ?? []).compactMap { DirectTrack(relayJSON: $0) }
+        // YouTube Music's songs catalogue repeats the same videoId
+        // across releases (single / album / compilation), which made
+        // search results list the same song several times (verified
+        // live 2026-12-20). The relay now collapses duplicates too,
+        // but dedupe here as well so an older relay still yields a
+        // clean list; DirectTrack.id is the videoId, so duplicates
+        // also broke row identity. First occurrence wins.
+        var seen = Set<String>()
+        return tracks.filter { seen.insert($0.videoId).inserted }
+    }
+
+    /// Typing-time search suggestions from the relay's /suggest
+    /// (YouTube Music suggestions, no auth). Returns [] on any
+    /// failure — suggestions are a typing aid, never an error path.
+    func suggest(query: String) async -> [String] {
+        var comps = URLComponents(string: baseURL + "/suggest")
+        comps?.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let url = comps?.url else { return [] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let raw = try? JSONSerialization.jsonObject(with: data)
+        else { return [] }
+        let root = JSONValue.from(raw)
+        return (root["suggestions"]?.array ?? []).compactMap { $0.string }
     }
 
     /// The relay URL the player downloads this track's audio file from.

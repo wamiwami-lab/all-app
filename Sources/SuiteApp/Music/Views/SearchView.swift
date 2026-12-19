@@ -40,9 +40,34 @@ struct SearchView: View {
     @State private var results: [MATrack] = []
     @State private var directResults: [DirectTrack] = []
     @State private var searching = false
+    /// Typing-time candidates from the relay's /suggest (YouTube
+    /// Music suggestions). Empty until the debounce fetch lands.
+    @State private var suggestions: [String] = []
+    /// The query the currently shown results belong to. While the
+    /// field text differs from this, the user is typing a new
+    /// search and suggestions are shown instead of stale results.
+    @State private var searchedQuery = ""
 
     private var hasResults: Bool {
         state.directMode ? !directResults.isEmpty : !results.isEmpty
+    }
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespaces)
+    }
+
+    private var showSuggestions: Bool {
+        !trimmedQuery.isEmpty && trimmedQuery != searchedQuery
+    }
+
+    /// Past searches matching the current input, shown at the top
+    /// of the suggestion list (instant, no network).
+    private var historyMatches: [String] {
+        guard showSuggestions else { return [] }
+        let q = trimmedQuery
+        return state.searchHistory.filter {
+            $0 != q && $0.localizedCaseInsensitiveContains(q)
+        }
     }
 
     var body: some View {
@@ -51,7 +76,9 @@ struct SearchView: View {
                 AppBackground()
                 ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if !hasResults {
+                    if showSuggestions {
+                        suggestionsContent
+                    } else if !hasResults {
                         historyContent
                     } else if state.directMode {
                         ForEach(Array(directResults.enumerated()), id: \.element.id) { idx, track in
@@ -90,6 +117,11 @@ struct SearchView: View {
             .navigationTitle("検索")
             .searchable(text: $query, prompt: "曲名・アーティスト")
             .onSubmit(of: .search) { Task { await runSearch() } }
+            .task(id: query) {
+                // Debounced suggestion fetch while typing.
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled { await refreshSuggestions() }
+            }
             .overlay { if searching { ProgressView() } }
             }
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -161,7 +193,68 @@ struct SearchView: View {
         }
     }
 
+    /// Suggestion rows shown while typing: matching past searches
+    /// first (clock icon), then YouTube Music suggestions from the
+    /// relay (magnifier icon). Tapping one runs that search at once.
+    @ViewBuilder
+    private var suggestionsContent: some View {
+        ForEach(historyMatches, id: \.self) { q in
+            FlashRow {
+                applySuggestion(q)
+            } content: {
+                suggestionRow(icon: "clock.arrow.circlepath", text: q)
+            }
+            Divider().padding(.leading, 52)
+        }
+        ForEach(suggestions.filter { !historyMatches.contains($0) && $0 != trimmedQuery }, id: \.self) { s in
+            FlashRow {
+                applySuggestion(s)
+            } content: {
+                suggestionRow(icon: "magnifyingglass", text: s)
+            }
+            Divider().padding(.leading, 52)
+        }
+    }
+
+    private func suggestionRow(icon: String, text: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(.secondary)
+            Text(text).lineLimit(1)
+            Spacer()
+            Image(systemName: "arrow.up.left")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func applySuggestion(_ s: String) {
+        query = s
+        Task { await runSearch() }
+    }
+
+    /// Fetch suggestions for the current input from the relay.
+    /// The relay lives on the same host as MA, so in MA mode it is
+    /// configured on demand from the shared host setting (the same
+    /// safety net the playlist bulk-save uses). Failures just leave
+    /// the previous suggestions in place.
+    private func refreshSuggestions() async {
+        let q = trimmedQuery
+        guard !q.isEmpty, q != searchedQuery else { return }
+        if !state.relay.isConfigured, !state.host.isEmpty {
+            state.relay.configure(host: state.host)
+        }
+        guard state.relay.isConfigured else { return }
+        let fetched = await state.relay.suggest(query: q)
+        // Drop the response if the text moved on while fetching.
+        guard trimmedQuery == q else { return }
+        suggestions = fetched
+    }
+
     private func runSearch() async {
+        searchedQuery = trimmedQuery
         state.recordSearchQuery(query)
         searching = true
         defer { searching = false }

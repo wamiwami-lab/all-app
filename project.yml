@@ -1,0 +1,119 @@
+# XcodeGen project definition for SuiteApp: the unified app combining
+# MusicApp + CameraApp + RingApp into one bundle (free-Apple-ID 3-app
+# limit workaround, decided 2026-12-20; design memo:
+# app-dev/unified-app-design-2026-12-20.md).
+# Generate the Xcode project with:  xcodegen generate
+# Requires: Xcode 26+ (Swift 6.2, needed by SendspinKit), iOS 18+.
+name: SuiteApp
+options:
+  bundleIdPrefix: com.yachiyo
+  deploymentTarget:
+    iOS: "18.0"
+# Build-speed settings inherited from RingApp (Core ML inference
+# dominates runtime, so -Onone app code costs little).
+settings:
+  base:
+    SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+    SWIFT_COMPILATION_MODE: incremental
+    GCC_OPTIMIZATION_LEVEL: "0"
+    DEBUG_INFORMATION_FORMAT: dwarf
+    SWIFT_ENABLE_EXPLICIT_MODULES: "NO"
+    GCC_GENERATE_DEBUGGING_SYMBOLS: "NO"
+    ENABLE_TESTABILITY: "NO"
+    VALIDATE_PRODUCT: "NO"
+    ARCHS: arm64
+packages:
+  SendspinKit:
+    url: https://github.com/Sendspin/SendspinKit.git
+    from: "1.0.0"
+  # Vendored local copy of Corvelis/irodori-tts-coreml v0.3.1 (V5
+  # product only), as in RingApp. See Packages/IrodoriTTS/Package.swift.
+  IrodoriTTS:
+    path: Packages/IrodoriTTS
+targets:
+  SuiteApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/SuiteApp
+        excludes:
+          # Bundled via the explicit resources entry below.
+          - Ring/Resources/JarvisReferenceB64.txt
+      # Base64 text of the bundled Jarvis reference WAV (see RingApp's
+      # project.yml for why this is not a Swift literal).
+      - path: Sources/SuiteApp/Ring/Resources/JarvisReferenceB64.txt
+        buildPhase: resources
+    dependencies:
+      - package: SendspinKit
+      - package: IrodoriTTS
+        product: IrodoriTTSV5
+      # System frameworks the Rust staticlib (libhaas_ffi.a) may
+      # reference through std. embed: false is required (see RingApp
+      # project.yml: without it the Copy step fails on CI).
+      - framework: Security.framework
+        embed: false
+      - framework: CoreFoundation.framework
+        embed: false
+      - framework: SystemConfiguration.framework
+        embed: false
+    info:
+      path: Sources/SuiteApp/Info.plist
+      properties:
+        CFBundleDisplayName: SuiteApp
+        UILaunchStoryboardName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # Background audio (music playback + ring reply keep-alive)
+        # and BLE central (ring wakes the app while asleep).
+        UIBackgroundModes:
+          - audio
+          - bluetooth-central
+        # Live Activity support for the direct-route player (the
+        # widget extension itself was dropped in the unification).
+        NSSupportsLiveActivities: true
+        NSCameraUsageDescription: "問題集の写真を撮って質問するためにカメラを使用します。"
+        NSPhotoLibraryUsageDescription: "撮った写真の代わりにライブラリの写真を選ぶために使用します。"
+        NSBluetoothAlwaysUsageDescription: "指輪マイクとBluetoothで接続し、発話の音声を受け取るために使用します。"
+        NSMicrophoneUsageDescription: "ボタンを押している間の発話を録音するためにマイクを使用します。将来は指輪マイクからの音声も受け取ります。"
+        NSSpeechRecognitionUsageDescription: "録音した発話を文字に起こして自分のClaudeへ送るために音声認識を使用します。"
+        NSLocalNetworkUsageDescription: "自宅サーバー（K70）上の Music Assistant・各種ブリッジに接続するためにローカルネットワークへのアクセスが必要です。"
+        NSBonjourServices:
+          - _sendspin._tcp
+          - _music-assistant._tcp
+        # Servers are reached over plain http/ws on the home LAN and
+        # the tailnet only; exceptions are scoped to those addresses.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            "100.100.226.11":
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSIncludesSubdomains: false
+            "192.168.11.100":
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSIncludesSubdomains: false
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.yachiyo.suiteapp
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Manual
+        # Haas-ja on-device transcription: Rust/haas-ffi builds
+        # libhaas_ffi.a in CI into Rust/lib/ (see Rust/CI-UPDATE.md).
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/Rust/haas-ffi/include
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/Rust/lib
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lhaas_ffi
+        OTHER_SWIFT_FLAGS:
+          - $(inherited)
+          - -Xcc
+          - -fmodule-map-file=$(SRCROOT)/Rust/haas-ffi/include/module.modulemap

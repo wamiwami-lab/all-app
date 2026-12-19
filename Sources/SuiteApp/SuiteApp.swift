@@ -34,17 +34,93 @@ struct SuiteApp: App {
     }
 }
 
+/// The three feature areas of the suite. Switching between them moved
+/// from a root tab bar to a button at the top-left corner of the
+/// screen (user request, 2026-12-20).
+enum SuiteAppKind: CaseIterable {
+    case music
+    case camera
+    case ring
+
+    var title: String {
+        switch self {
+        case .music: return "音楽"
+        case .camera: return "カメラ"
+        case .ring: return "リング"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .music: return "music.note"
+        case .camera: return "camera.fill"
+        case .ring: return "mic.fill"
+        }
+    }
+}
+
 struct SuiteRootView: View {
+    @State private var selection: SuiteAppKind = .music
+
     var body: some View {
-        TabView {
+        // The TabView container itself stays: it is what has always
+        // kept each feature's view hierarchy — and the state hanging
+        // off it (the music queue, the camera tray, an in-flight ring
+        // turn) — alive across switches, exactly as in the standalone
+        // apps. Only the root tab bar goes away; each feature's own
+        // internal tab bar stays (they re-assert .visible on their
+        // own TabViews so the .hidden below cannot leak into them).
+        TabView(selection: $selection) {
             MusicContentView()
-                .tabItem { Label("音楽", systemImage: "music.note") }
+                .toolbar(.hidden, for: .tabBar)
+                .tag(SuiteAppKind.music)
 
             CameraRootView()
-                .tabItem { Label("カメラ", systemImage: "camera.fill") }
+                .toolbar(.hidden, for: .tabBar)
+                .tag(SuiteAppKind.camera)
 
             RingRootView()
-                .tabItem { Label("リング", systemImage: "mic.fill") }
+                .toolbar(.hidden, for: .tabBar)
+                .tag(SuiteAppKind.ring)
         }
+        .overlay(alignment: .topLeading) {
+            appSwitcher
+                .padding(.leading, 12)
+                .padding(.top, 6)
+        }
+    }
+
+    /// Top-left app switcher, shown at the same position on all three
+    /// feature screens: the button names the current app, and tapping
+    /// it lists the three apps to jump to.
+    private var appSwitcher: some View {
+        Menu {
+            ForEach(SuiteAppKind.allCases, id: \.self) { kind in
+                Button {
+                    selection = kind
+                } label: {
+                    if kind == selection {
+                        Label(kind.title, systemImage: "checkmark")
+                    } else {
+                        Label(kind.title, systemImage: kind.systemImage)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: selection.systemImage)
+                Text(selection.title)
+                    .fontWeight(.semibold)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+        }
+        .accessibilityLabel("アプリ切り替え（現在は\(selection.title)）")
     }
 }

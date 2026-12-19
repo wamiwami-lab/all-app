@@ -306,6 +306,7 @@ struct RelayPlaylistView: View {
                     .tint(appAccentDeep)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 6)
+                    PlaylistBulkSaveSection(tracks: tracks)
                 }
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                     FlashRow {
@@ -377,6 +378,11 @@ struct RelayPlaylistView: View {
     }
 
     private func load() async {
+        // Same safety net as the playlists tab: on the MA route the
+        // relay may not have been configured yet.
+        if !state.relay.isConfigured, !state.host.isEmpty {
+            state.relay.configure(host: state.host)
+        }
         loading = true
         defer { loading = false }
         tracks = (try? await state.relay.playlist(id: browseId))?.tracks ?? []
@@ -388,17 +394,12 @@ struct PlaylistTracksView: View {
     let playlist: MAPlaylist
     @State private var tracks: [MATrack] = []
     @State private var loading = true
-    @State private var confirmBulkSave = false
 
     /// Tracks of this playlist that the direct route can fetch
     /// (YouTube-backed). Others are silently out of scope for
     /// offline saving.
     private var directTracks: [DirectTrack] {
         tracks.compactMap { DirectTrack($0) }
-    }
-
-    private var unsavedCount: Int {
-        directTracks.filter { !state.direct.isSaved($0) }.count
     }
 
     var body: some View {
@@ -428,9 +429,7 @@ struct PlaylistTracksView: View {
                     .tint(appAccentDeep)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 6)
-                    if state.directMode {
-                        bulkSaveSection
-                    }
+                    PlaylistBulkSaveSection(tracks: directTracks)
                 }
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                     FlashRow {
@@ -494,10 +493,48 @@ struct PlaylistTracksView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // プレイリスト全曲保存（直接再生モードのみ）。1曲ずつ中継経由で
-    // 取得して保存済みライブラリへ入れる。進捗と中止はここに出す。
-    @ViewBuilder
-    private var bulkSaveSection: some View {
+    private func load() async {
+        // Saving goes through the relay even on the MA route; make
+        // sure it knows the server address (the playlists tab does
+        // the same when loading the home shelves).
+        if !state.relay.isConfigured, !state.host.isEmpty {
+            state.relay.configure(host: state.host)
+        }
+        loading = true
+        defer { loading = false }
+        guard let pid = playlist.providerItemID, let inst = playlist.providerInstance else {
+            tracks = []
+            return
+        }
+        tracks = (try? await state.ma.playlistTracks(itemID: pid, providerInstance: inst, limit: 500)) ?? []
+    }
+}
+
+/// Whole-playlist save section shared by both playlist track
+/// screens: MA library playlists (PlaylistTracksView) and
+/// YouTube playlists/albums opened from the home shelves
+/// (RelayPlaylistView). Until 2026-12-20 the section only existed
+/// in PlaylistTracksView and only in direct mode, so a YouTube
+/// playlist opened from a shelf — or any playlist browsed on the
+/// MA route — had no save button at all.
+///
+/// Saving always runs through the direct route's library
+/// (DirectPlayer.startBulkSave), whatever the current playback
+/// route is: it dedupes by videoId, skips tracks already saved,
+/// and every save funnels through saveToLibrary, so neither a
+/// second tap nor the other screen can double-save a track or
+/// double-queue its Remix job. Progress lives on DirectPlayer,
+/// so a run started here shows on both screens.
+struct PlaylistBulkSaveSection: View {
+    @EnvironmentObject var state: MusicAppState
+    let tracks: [DirectTrack]
+    @State private var confirmSave = false
+
+    private var unsavedCount: Int {
+        tracks.filter { !state.direct.isSaved($0) }.count
+    }
+
+    var body: some View {
         if let bulk = state.direct.bulkSave {
             VStack(alignment: .leading, spacing: 8) {
                 if bulk.isRunning {
@@ -530,7 +567,7 @@ struct PlaylistTracksView: View {
             .padding(.bottom, 10)
         } else if unsavedCount > 0 {
             Button {
-                confirmBulkSave = true
+                confirmSave = true
             } label: {
                 HStack {
                     Spacer()
@@ -544,15 +581,15 @@ struct PlaylistTracksView: View {
             .tint(appAccentDeep)
             .padding(.horizontal, 16)
             .padding(.bottom, 6)
-            .confirmationDialog("全曲を保存しますか？", isPresented: $confirmBulkSave, titleVisibility: .visible) {
+            .confirmationDialog("全曲を保存しますか？", isPresented: $confirmSave, titleVisibility: .visible) {
                 Button("保存する（\(unsavedCount) 曲）") {
-                    state.direct.startBulkSave(directTracks)
+                    startSave()
                 }
                 Button("やめる", role: .cancel) {}
             } message: {
                 Text("1曲ずつ中継サーバー経由で取得します。FLAC形式で1曲約15〜35MB、合計で数GBになることがあります。終わるまでアプリを開いたままにしてください。")
             }
-        } else if !directTracks.isEmpty {
+        } else if !tracks.isEmpty {
             Text("全曲保存済み")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.65))
@@ -561,14 +598,13 @@ struct PlaylistTracksView: View {
         }
     }
 
-
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        guard let pid = playlist.providerItemID, let inst = playlist.providerInstance else {
-            tracks = []
-            return
+    private func startSave() {
+        // Downloads go through the relay even when the playback
+        // route is MA; make sure it knows the server address first.
+        if !state.relay.isConfigured, !state.host.isEmpty {
+            state.relay.configure(host: state.host)
         }
-        tracks = (try? await state.ma.playlistTracks(itemID: pid, providerInstance: inst, limit: 500)) ?? []
+        guard state.relay.isConfigured else { return }
+        state.direct.startBulkSave(tracks)
     }
 }

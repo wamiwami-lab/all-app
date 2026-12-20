@@ -444,32 +444,71 @@ final class RingAppState: ObservableObject {
         if voice.available {
             let sentences = IrodoriVoice.sentences(from: response.replyText)
             var spoken = 0
-            for sentence in sentences {
-                guard playbackToken == token else { return .irodori }
-                do {
-                    var samples = try await voice.synthesize(sentence)
-                    if voice.chorusEffective {
-                        // Chorus is a per-sample loop; keep it off the
-                        // main thread (-Onone build). Copy to a let so
-                        // the detached closure captures a Sendable value
-                        // instead of the mutable local (Swift 6).
-                        let chorusInput = samples
-                        samples = await Task.detached(priority: .userInitiated) {
-                            ChorusEffect.processed(chorusInput, sampleRate: 48_000)
-                        }.value
-                    }
-                    guard playbackToken == token else { return .irodori }
-                    let played = await player.playFloatSamplesAndWait(
-                        samples, sampleRate: 48_000, rate: voice.playbackSpeed)
-                    guard played else {
-                        // Interrupted (stop button) or playback failure.
-                        if playbackToken != token { return .irodori }
-                        break
-                    }
-                    spoken += 1
-                } catch {
-                    break
+            if !sentences.isEmpty {
+                // Pipelined synthesis: a producer task synthesizes the
+                // next sentence (plus chorus) while the current one is
+                // still playing, so the inter-sentence gaps are no
+                // longer the raw synthesis latency of every sentence.
+                // Results arrive in sentence order. The fallback
+                // semantics are unchanged: a synthesis failure before
+                // anything was spoken falls through to the bridge/iOS
+                // routes, and a failure part-way leaves only the
+                // unspoken remainder to the iOS voice.
+                var streamContinuation: AsyncStream<
+                    (Int, Result<[Float], Error>)>.Continuation!
+                let stream = AsyncStream<(Int, Result<[Float], Error>)> {
+                    streamContinuation = $0
                 }
+                let continuation = streamContinuation!
+                let voice = self.voice
+                let producer = Task { @MainActor in
+                    for (index, sentence) in sentences.enumerated() {
+                        if Task.isCancelled { break }
+                        do {
+                            var samples = try await voice.synthesize(sentence)
+                            if voice.chorusEffective {
+                                // Chorus is a per-sample loop; keep it
+                                // off the main thread (-Onone build).
+                                let chorusInput = samples
+                                samples = await Task.detached(
+                                    priority: .userInitiated) {
+                                    ChorusEffect.processed(
+                                        chorusInput, sampleRate: 48_000)
+                                }.value
+                            }
+                            continuation.yield((index, .success(samples)))
+                        } catch {
+                            continuation.yield((index, .failure(error)))
+                            break
+                        }
+                    }
+                    continuation.finish()
+                }
+                var interrupted = false
+                for await (_, result) in stream {
+                    guard playbackToken == token else {
+                        producer.cancel()
+                        return .irodori
+                    }
+                    switch result {
+                    case .failure:
+                        interrupted = true
+                    case .success(let samples):
+                        let played = await player.playFloatSamplesAndWait(
+                            samples, sampleRate: 48_000,
+                            rate: voice.playbackSpeed)
+                        guard played else {
+                            // Interrupted (stop button) or playback
+                            // failure.
+                            producer.cancel()
+                            if playbackToken != token { return .irodori }
+                            interrupted = true
+                        }
+                        if !interrupted { spoken += 1 }
+                    }
+                    if interrupted { break }
+                }
+                producer.cancel()
             }
             if spoken == sentences.count, !sentences.isEmpty {
                 return .irodori

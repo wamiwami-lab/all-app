@@ -5,7 +5,7 @@ import SwiftUI
 struct RingSettingsView: View {
     @EnvironmentObject private var state: RingAppState
     @AppStorage(BridgeClient.urlDefaultsKey)
-    private var bridgeURL: String = Config.defaultBridgeURLString
+    private var bridgeURL: String = RingConfig.defaultBridgeURLString
     @AppStorage(STTRoute.defaultsKey)
     private var sttRoute: String = STTRoute.auto.rawValue
 
@@ -18,7 +18,7 @@ struct RingSettingsView: View {
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                     Button("初期値に戻す") {
-                        bridgeURL = Config.defaultBridgeURLString
+                        bridgeURL = RingConfig.defaultBridgeURLString
                     }
                 } header: {
                     Text("ブリッジ（K70）")
@@ -43,13 +43,13 @@ struct RingSettingsView: View {
                 IrodoriSettingsSection(voice: state.voice)
 
                 Section {
-                    LabeledContent("優先", value: "端末内の声（Irodori、選択中の声）")
+                    LabeledContent("優先", value: "端末内ジャービス声（Irodori）")
                     LabeledContent("次点", value: "ジャービス声（K70経由）")
                     LabeledContent("不通時", value: "iOS標準TTSにフォールバック")
                 } header: {
                     Text("返信の声")
                 } footer: {
-                    Text("モデルをダウンロードすると、返信はこの端末の中で合成して読み上げます。声の選択（ジャービス／ヤチヨ）はブリッジにも送られ、返信の口調・性格も選択に合わせて変わります。合成できない場合は、ブリッジが返した音声（K70のtts-effect、ジャービス声固定）、それも無ければ端末の標準音声で読み上げます。")
+                    Text("モデルをダウンロードすると、返信はこの端末の中で合成して読み上げます。合成できない場合は、ブリッジが返した音声（K70のtts-effect）、それも無ければ端末の標準音声で読み上げます。")
                 }
 
                 Section {
@@ -77,49 +77,48 @@ private struct IrodoriSettingsSection: View {
 
     var body: some View {
         Section {
-            Toggle("端末内の声を使う", isOn: $enabled)
-            Picker("声", selection: Binding(
-                get: { voice.persona },
-                set: { voice.setPersona($0) }
+            Toggle("端末内ジャービス声を使う", isOn: $enabled)
+            Toggle("コーラスエフェクト", isOn: $chorus)
+            Picker("合成モデル", selection: Binding(
+                get: { voice.sampler },
+                set: { voice.setSampler($0) }
             )) {
-                Text("ジャービス").tag(VoicePersona.jarvis)
-                Text("ヤチヨ").tag(VoicePersona.yachiyo)
+                Text("MeanFlow（4ステップ）").tag(IrodoriV5Sampler.meanFlow)
+                Text("PDD 2ステップ（蒸留）").tag(IrodoriV5Sampler.pdd2)
+                    .disabled(voice.pddInstalled[.pdd2] != true)
+                Text("PDD 4ステップ（蒸留）").tag(IrodoriV5Sampler.pdd4)
+                    .disabled(voice.pddInstalled[.pdd4] != true)
             }
-            if voice.persona == .jarvis {
-                Toggle("コーラスエフェクト", isOn: $chorus)
-            }
-            if voice.installed && voice.persona == .yachiyo {
-                if voice.pddDownloading == .pdd4 {
-                    ProgressView(value: voice.pddFraction ?? 0) {
-                        Text("ヤチヨ声用パックをダウンロード中…")
+            if voice.installed {
+                ForEach([IrodoriV5Sampler.pdd2, .pdd4], id: \.self) { sampler in
+                    if voice.pddDownloading == sampler {
+                        ProgressView(value: voice.pddFraction ?? 0) {
+                            Text("PDDパックをダウンロード中…")
+                        }
+                    } else if voice.pddInstalled[sampler] == true {
+                        Button(role: .destructive) {
+                            voice.deletePddPack(sampler)
+                        } label: {
+                            Label(
+                                "\(sampler == .pdd2 ? "PDD 2ステップ" : "PDD 4ステップ")パックを削除",
+                                systemImage: "trash")
+                        }
+                    } else {
+                        Button {
+                            voice.downloadPddPack(sampler)
+                        } label: {
+                            Label(
+                                "\(sampler == .pdd2 ? "PDD 2ステップ" : "PDD 4ステップ")パックを取得（約256MB）",
+                                systemImage: "arrow.down.circle")
+                        }
+                        .disabled(voice.pddDownloading != nil)
                     }
-                } else if voice.pddInstalled[.pdd4] == true {
-                    LabeledContent("ヤチヨ声用パック（PDD4）", value: "取得済み")
-                    Button(role: .destructive) {
-                        voice.deletePddPack(.pdd4)
-                    } label: {
-                        Label("ヤチヨ声用パックを削除", systemImage: "trash")
-                    }
-                } else {
-                    Button {
-                        voice.downloadPddPack(.pdd4)
-                    } label: {
-                        Label(
-                            "ヤチヨ声用パックを取得（約256MB）",
-                            systemImage: "arrow.down.circle")
-                    }
-                    .disabled(voice.pddDownloading != nil)
-                    Text("ヤチヨ声はPDD4パックがあると決まった条件で合成します。無い間は通常モデルで代用します。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
             }
-            if voice.persona == .jarvis {
-                Stepper(value: $speed, in: 0.8...1.6, step: 0.05) {
-                    LabeledContent(
-                        "再生速度",
-                        value: String(format: "%.2f倍", speed))
-                }
+            Stepper(value: $speed, in: 0.8...1.6, step: 0.05) {
+                LabeledContent(
+                    "再生速度",
+                    value: String(format: "%.2f倍", speed))
             }
 
             if voice.downloading {
@@ -179,9 +178,9 @@ private struct IrodoriSettingsSection: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text("端末内の声（Irodori）")
+            Text("端末内ジャービス声（Irodori）")
         } footer: {
-            Text("モデルはHugging Faceから取得し、この端末内だけに保存します（Wi-Fi推奨、ダウンロード中はアプリを開いたままにしてください）。参照音声（ジャービス／ヤチヨ）は同梱済みです。モデルが無い間はK70経由の声で読み上げます。音声合成: Irodori TTS v5（Corvelis/irodori-tts-coreml、Apache-2.0）。")
+            Text("モデルはHugging Faceから取得し、この端末内だけに保存します（Wi-Fi推奨、ダウンロード中はアプリを開いたままにしてください）。参照音声は同梱済みです。モデルが無い間はK70経由の声で読み上げます。音声合成: Irodori TTS v5（Corvelis/irodori-tts-coreml、Apache-2.0）。")
         }
         .confirmationDialog(
             "モデルを削除しますか？", isPresented: $confirmingDelete,

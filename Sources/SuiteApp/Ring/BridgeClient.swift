@@ -22,8 +22,13 @@ struct BridgeResponse {
 /// one HTTP request open on a phone: iOS suspends the app when the user
 /// switches away, and the connection dies. So the bridge API is:
 ///
-///   POST {baseURL}/turn        { "text": "<utterance>" }
+///   POST {baseURL}/turn        { "text": "<utterance>",
+///                                "persona": "jarvis" | "yachiyo" }
 ///     -> 202 { "turnId": "<id>" }        (409 while another turn runs)
+///     The bridge prepends the persona marker (【声:ジャービス】 /
+///     【声:ヤチヨ】) to the text it forwards to Muse, so the reply
+///     personality follows the selected voice. Omitting "persona"
+///     (old builds) forwards the text unmarked.
 ///   GET  {baseURL}/result/<turnId>
 ///     -> { "status": "pending" }
 ///      | { "status": "done",  "replyText": "...", "audioStatus": "none" }
@@ -85,7 +90,7 @@ final class BridgeClient: @unchecked Sendable {
     /// Start a turn on the bridge. Returns the turnId, or nil when the
     /// bridge is unreachable. A 409 (previous turn still running) is
     /// retried for a while before giving up.
-    func startTurn(text: String) async -> String? {
+    func startTurn(text: String, persona: VoicePersona) async -> String? {
         guard let base = configuredURL else { return nil }
         for attempt in 0..<8 {
             do {
@@ -93,7 +98,8 @@ final class BridgeClient: @unchecked Sendable {
                 request.httpMethod = "POST"
                 request.timeoutInterval = 20
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try JSONSerialization.data(withJSONObject: ["text": text])
+                request.httpBody = try JSONSerialization.data(withJSONObject: [
+                    "text": text, "persona": persona.bridgeValue])
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse else { return nil }
                 if http.statusCode == 202 {

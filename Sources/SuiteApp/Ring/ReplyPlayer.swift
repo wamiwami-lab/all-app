@@ -130,7 +130,7 @@ final class ReplyPlayer: NSObject {
     /// part-way through.
     func playTextAndWait(_ text: String) async {
         _ = await playAndWait(BridgeResponse(
-            replyText: text, audioBase64: nil, isMock: false))
+            replyText: text, audioBase64: nil, isMock: false, turnId: nil))
     }
 
     /// Play mono float samples (Irodori synthesis output, 48 kHz) and

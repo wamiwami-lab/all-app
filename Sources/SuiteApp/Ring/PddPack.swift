@@ -8,8 +8,11 @@ import IrodoriTTSV5
 /// way, the step tables were recomputed for the cosine schedule, and the
 /// per-step out_proj heads are applied as small patches.
 ///
-/// A pack is three files hosted as GitHub release assets:
-///   <name>-weight.bin          DiT weights with head 0 baked in (~256 MiB)
+/// A pack is three files hosted on the `pdd-assets` branch of the
+/// ring-app repository (raw.githubusercontent.com), under `pdd/`:
+///   <name>-weight.bin          DiT weights with head 0 baked in (~256 MiB),
+///                              split into <name>-weight.bin.partNN chunks
+///                              listed in the manifest (repo file-size limits)
 ///   <name>-step-tables.f2      refined AdaLN modulation per step
 ///   <name>-out-proj-patches.json  heads 1... as offset+hex patches
 /// plus <name>-pack.json with byte counts and SHA-256 for verification.
@@ -20,7 +23,7 @@ import IrodoriTTSV5
 /// is a clone of the pack weights with that step's head patched in.
 enum PddPack {
     static let releaseBase = URL(string:
-        "https://github.com/wamiwami-lab/ring-app/releases/download/irodori-pdd-v1")!
+        "https://raw.githubusercontent.com/wamiwami-lab/ring-app/pdd-assets/pdd")!
 
     static func name(for sampler: IrodoriV5Sampler) -> String? {
         switch sampler {
@@ -54,6 +57,9 @@ enum PddPack {
         struct File: Decodable {
             let bytes: UInt64
             let sha256: String
+            /// When present, the file is hosted split into these part
+            /// files (in order) instead of as a single file.
+            let parts: [String]?
         }
         let steps: Int
         let files: [String: File]
@@ -107,8 +113,21 @@ enum PddPack {
             let destination = directory.appendingPathComponent(fileName)
             if !(files.fileExists(atPath: destination.path)
                  && (try? sha256(of: destination)) == entry.sha256) {
-                let data = try await download(
-                    releaseBase.appendingPathComponent("\(name)-\(fileName)"))
+                let data: Data
+                if let parts = entry.parts, !parts.isEmpty {
+                    var combined = Data()
+                    combined.reserveCapacity(Int(entry.bytes))
+                    for part in parts {
+                        combined.append(try await download(
+                            releaseBase.appendingPathComponent(part)))
+                        progress(total == 0 ? 1
+                            : Double(received + UInt64(combined.count)) / Double(total))
+                    }
+                    data = combined
+                } else {
+                    data = try await download(
+                        releaseBase.appendingPathComponent("\(name)-\(fileName)"))
+                }
                 guard UInt64(data.count) == entry.bytes,
                       sha256(of: data) == entry.sha256
                 else { throw IrodoriV5Error.model("PDDパックの検証に失敗しました（\(fileName)）。") }

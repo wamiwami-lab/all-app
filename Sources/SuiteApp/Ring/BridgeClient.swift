@@ -8,6 +8,12 @@ struct BridgeResponse {
     let audioBase64: String?
     /// True when this is the built-in mock (bridge unreachable / not built).
     let isMock: Bool
+    /// Bridge turn id, when this response came from a real turn. Used to
+    /// fetch the fallback K70 audio on demand (GET /audio/<turnId>): the
+    /// bridge now returns the reply text as soon as it exists and only
+    /// synthesizes the JARVIS audio when asked, so the text no longer
+    /// waits on TTS (2026-12-20 speed fix).
+    let turnId: String? = nil
 }
 
 /// Client for the K70 bridge (async start + polling).
@@ -20,8 +26,11 @@ struct BridgeResponse {
 ///     -> 202 { "turnId": "<id>" }        (409 while another turn runs)
 ///   GET  {baseURL}/result/<turnId>
 ///     -> { "status": "pending" }
-///      | { "status": "done",  "replyText": "...", "audioBase64": "..." }
+///      | { "status": "done",  "replyText": "...", "audioStatus": "none" }
 ///      | { "status": "error", "error": "..." }
+///   GET  {baseURL}/audio/<turnId>
+///     -> { "status": "pending" } | { "status": "ready", "audioBase64": "..." }
+///      | { "status": "error" }   (fallback JARVIS audio, on demand only)
 ///
 /// Results are kept server-side for 15 minutes, so polling can pause while
 /// the app is backgrounded and resume on return. The mock fallback is used
@@ -122,7 +131,8 @@ final class BridgeClient: @unchecked Sendable {
                         return BridgeResponse(
                             replyText: reply,
                             audioBase64: decoded.audioBase64,
-                            isMock: false
+                            isMock: false,
+                            turnId: turnId
                         )
                     case "error":
                         return nil
@@ -133,7 +143,49 @@ final class BridgeClient: @unchecked Sendable {
             } catch {
                 // Transient (suspension, network blip): keep polling.
             }
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            // 1.5 s interval (was 5 s until 2026-12-20): the reply text
+            // now lands within a few seconds, so a coarse interval was
+            // adding up to 5 s of pure waiting. The request is a tiny
+            // JSON GET over LAN/tailnet, so the cost is negligible.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if Task.isCancelled { return nil }
+        }
+        return nil
+    }
+
+    private struct AudioResponse: Decodable {
+        let status: String
+        let audioBase64: String?
+    }
+
+    /// Fetch the fallback K70 (JARVIS) audio for a finished turn. The
+    /// bridge synthesizes it on demand: the first call starts synthesis
+    /// and reports "pending", later calls return "ready" with the PCM.
+    /// Polls at 1 s until ready, error, or the deadline. Returns nil on
+    /// error/timeout; the caller then falls back to iOS standard TTS.
+    func fetchAudio(turnId: String, deadline: Date) async -> String? {
+        guard let base = configuredURL else { return nil }
+        let url = base.appendingPathComponent("audio").appendingPathComponent(turnId)
+        while Date() < deadline {
+            do {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 15
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                    let decoded = try JSONDecoder().decode(AudioResponse.self, from: data)
+                    switch decoded.status {
+                    case "ready":
+                        return decoded.audioBase64
+                    case "error":
+                        return nil
+                    default:
+                        break // pending: keep polling
+                    }
+                }
+            } catch {
+                // Transient: keep polling until the deadline.
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
             if Task.isCancelled { return nil }
         }
         return nil

@@ -338,27 +338,64 @@ final class RingAppState: ObservableObject {
     /// Safe to re-enter after a foreground return: if the earlier polling
     /// task died while suspended, this starts a fresh one for the same
     /// turnId.
+    ///
+    /// Once a turn exists on the bridge it must NEVER fall back to the
+    /// mock reply (2026-12-20 bug: switching apps while waiting played
+    /// the mock). The old code waited on a single 360 s wall-clock
+    /// deadline; when iOS suspended the app mid-wait, the clock kept
+    /// running while the task was frozen, the deadline expired in the
+    /// meantime, and the empty result was misread as "bridge
+    /// unreachable" -> mock — even though the real reply was already
+    /// waiting on the bridge (results are kept server-side for
+    /// 15 minutes). Polling now runs in 120 s chunks: a chunk that
+    /// times out just starts another chunk, and only the full
+    /// 15-minute retention window expiring (or an explicit bridge
+    /// error) ends the wait — with an error phase, not the mock.
     private func awaitPendingResult() async {
         guard let turnId = pendingTurnId, let userText = pendingUserText,
               !isPolling else { return }
         isPolling = true
-        let response = await bridge.pollResult(
-            turnId: turnId,
-            deadline: Date().addingTimeInterval(360)
-        )
-        isPolling = false
-        guard pendingTurnId == turnId else { return } // superseded / reset
-        pendingTurnId = nil
-        pendingUserText = nil
-        if let response {
-            finishTurn(userText: userText, response: response)
-        } else if Task.isCancelled {
-            // Suspended or cancelled mid-wait: stay in .waitingBridge; the
-            // foreground observer re-enters polling.
-            pendingTurnId = turnId
-            pendingUserText = userText
-        } else {
-            finishTurn(userText: userText, response: BridgeClient.mock(for: userText))
+        defer { isPolling = false }
+        let overallDeadline = Date().addingTimeInterval(15 * 60)
+        while pendingTurnId == turnId {
+            let outcome = await bridge.pollResult(
+                turnId: turnId,
+                deadline: min(Date().addingTimeInterval(120), overallDeadline)
+            )
+            if Task.isCancelled {
+                // Suspended or cancelled mid-wait: stay in
+                // .waitingBridge with the turn still pending; the
+                // foreground observer re-enters polling.
+                return
+            }
+            guard pendingTurnId == turnId else { return } // superseded / reset
+            switch outcome {
+            case .response(let response):
+                pendingTurnId = nil
+                pendingUserText = nil
+                finishTurn(userText: userText, response: response)
+                return
+            case .turnError:
+                pendingTurnId = nil
+                pendingUserText = nil
+                player.stopKeepAlive()
+                AudioSessionCoordinator.shared.endRingTurn()
+                phase = .error("ブリッジでエラーが発生しました。もう一度お試しください。")
+                return
+            case .cancelled:
+                // Stay pending, same as the Task.isCancelled path.
+                return
+            case .timedOut:
+                guard Date() < overallDeadline else {
+                    pendingTurnId = nil
+                    pendingUserText = nil
+                    player.stopKeepAlive()
+                    AudioSessionCoordinator.shared.endRingTurn()
+                    phase = .error("返答が時間内に届きませんでした。もう一度お試しください。")
+                    return
+                }
+                // Still waiting: loop into the next polling chunk.
+            }
         }
     }
 

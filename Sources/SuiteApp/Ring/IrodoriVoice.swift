@@ -28,6 +28,14 @@ final class IrodoriVoice: ObservableObject {
     static let style = "落ち着いた、丁寧で執事のような話し方。少し低めの声で、ゆっくり明瞭に。"
     static let seed: UInt32 = 11
 
+    /// Yachiyo voice condition finalized on 2026-12-20 (s2-bright-clear):
+    /// bundled NR-H reference, PDD4 sampler, seed 4, these instructions.
+    static let yachiyoStyle = "テンション高く、弾むように明るく、元気いっぱいに抑揚大きく、明るく澄んだ声で話す"
+    static let yachiyoSeed: UInt32 = 4
+
+    /// Currently selected voice persona (Settings, two choices only).
+    @Published private(set) var persona: VoicePersona = VoicePersona.current
+
     @Published private(set) var installed = false
     @Published private(set) var downloading = false
     @Published private(set) var downloadFraction: Double?
@@ -55,16 +63,30 @@ final class IrodoriVoice: ObservableObject {
     }
 
     /// Pitch-preserving playback speed for synthesized sentences.
+    /// The stored speed compensates for the Jarvis voice speaking
+    /// slowly; the Yachiyo voice was finalized at natural speed, so it
+    /// always plays at 1.0x.
     var playbackSpeed: Float {
+        if persona == .yachiyo { return 1.0 }
         let stored = UserDefaults.standard.object(
             forKey: Self.speedDefaultsKey) as? Double
         return Float(min(1.6, max(0.8, stored ?? Self.defaultSpeed)))
     }
 
-    /// Selected DiT sampler (MeanFlow shipped model or a PDD pack).
+    /// Chorus is part of the Jarvis sound (the tts-effect chorus); the
+    /// Yachiyo voice was finalized without it, so it never applies.
+    var chorusEffective: Bool {
+        persona == .jarvis && chorusEnabled
+    }
+
+    /// DiT sampler bound to the persona: Jarvis uses the shipped
+    /// MeanFlow model, Yachiyo uses the PDD4 distilled pack (falling
+    /// back to MeanFlow inside makeEngine until the pack is installed).
+    /// The old three-way sampler defaults key is no longer read; any
+    /// stored value is simply ignored, so existing installs migrate
+    /// without breakage.
     var sampler: IrodoriV5Sampler {
-        let raw = UserDefaults.standard.string(forKey: Self.samplerDefaultsKey)
-        return IrodoriV5Sampler(rawValue: raw ?? "") ?? .meanFlow
+        persona == .yachiyo ? .pdd4 : .meanFlow
     }
 
     /// True when the on-device route can be attempted right now.
@@ -188,8 +210,13 @@ final class IrodoriVoice: ObservableObject {
 
     // MARK: - PDD distilled packs
 
-    func setSampler(_ sampler: IrodoriV5Sampler) {
-        UserDefaults.standard.set(sampler.rawValue, forKey: Self.samplerDefaultsKey)
+    /// Switch the voice persona. The sampler, reference, seed and
+    /// style all follow the persona, so the engine is rebuilt and the
+    /// new voice is preloaded.
+    func setPersona(_ newPersona: VoicePersona) {
+        guard newPersona != persona else { return }
+        persona = newPersona
+        UserDefaults.standard.set(newPersona.rawValue, forKey: VoicePersona.defaultsKey)
         Task { [weak self] in
             guard let self else { return }
             await self.engine?.unload()
@@ -218,7 +245,7 @@ final class IrodoriVoice: ObservableObject {
                 try await PddPack.install(sampler, mfBundle: copy.directory) { [weak self] fraction in
                     Task { @MainActor [weak self] in self?.pddFraction = fraction }
                 }
-                self.message = "PDDパックを取得しました。モデル選択で切り替えられます。"
+                self.message = "ヤチヨ声用パックを取得しました。"
             } catch {
                 self.message = error.localizedDescription
             }
@@ -228,7 +255,6 @@ final class IrodoriVoice: ObservableObject {
     func deletePddPack(_ sampler: IrodoriV5Sampler) {
         Task { [weak self] in
             guard let self else { return }
-            if self.sampler == sampler { self.setSampler(.meanFlow) }
             await self.engine?.unload()
             self.engine = nil
             self.warmed = false
@@ -270,12 +296,22 @@ final class IrodoriVoice: ObservableObject {
     }
 
     private func makeRequest(text: String) throws -> IrodoriV5Request {
-        guard let reference = JarvisReference.persistentURL() else {
-            throw IrodoriV5Error.input("参照音声を読み込めませんでした。")
+        switch persona {
+        case .jarvis:
+            guard let reference = JarvisReference.persistentURL() else {
+                throw IrodoriV5Error.input("参照音声を読み込めませんでした。")
+            }
+            return IrodoriV5Request(
+                text: text, style: Self.style, seed: Self.seed,
+                referenceURL: reference)
+        case .yachiyo:
+            guard let reference = YachiyoReference.persistentURL() else {
+                throw IrodoriV5Error.input("参照音声を読み込めませんでした。")
+            }
+            return IrodoriV5Request(
+                text: text, style: Self.yachiyoStyle, seed: Self.yachiyoSeed,
+                referenceURL: reference)
         }
-        return IrodoriV5Request(
-            text: text, style: Self.style, seed: Self.seed,
-            referenceURL: reference)
     }
 
     /// Warm the Core ML session (first load can take tens of seconds) so

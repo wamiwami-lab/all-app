@@ -16,6 +16,23 @@ struct BridgeResponse {
     let turnId: String?
 }
 
+/// Outcome of one polling run (see BridgeClient.pollResult). The cases
+/// are kept distinct because the caller must react differently to each:
+/// a chunk that merely timed out means "keep waiting for the same
+/// turn", while a bridge-reported error means the turn itself failed.
+enum PollOutcome {
+    /// The turn finished; here is the reply.
+    case response(BridgeResponse)
+    /// The bridge reported the turn itself as failed (status "error").
+    case turnError
+    /// The deadline passed with the turn still pending (or the bridge
+    /// temporarily unreachable). The turn may still finish; results
+    /// are kept server-side for 15 minutes.
+    case timedOut
+    /// The polling task was cancelled (e.g. suspension teardown).
+    case cancelled
+}
+
 /// Client for the K70 bridge (async start + polling).
 ///
 /// The Muse turn takes about two minutes, which is far too long to hold
@@ -39,8 +56,9 @@ struct BridgeResponse {
 ///
 /// Results are kept server-side for 15 minutes, so polling can pause while
 /// the app is backgrounded and resume on return. The mock fallback is used
-/// only when the bridge cannot be reached at all, the turn errors, or the
-/// wait exceeds the deadline.
+/// only when a turn cannot be started at all (bridge unreachable at send
+/// time). Once a turn exists, the caller waits for the real reply and
+/// never falls back to the mock (2026-12-20 fix).
 /// Stateless apart from UserDefaults reads and URLSession.shared, both
 /// safe to use from any isolation domain; called from the @MainActor
 /// app state under Swift 6 checking.
@@ -119,10 +137,12 @@ final class BridgeClient: @unchecked Sendable {
 
     /// Poll the bridge until the turn finishes or the deadline passes.
     /// Individual poll failures (including the app having been suspended)
-    /// are retried, never fatal. Returns nil on error status or timeout;
-    /// the caller may re-enter with the same turnId to keep waiting.
-    func pollResult(turnId: String, deadline: Date) async -> BridgeResponse? {
-        guard let base = configuredURL else { return nil }
+    /// are retried, never fatal. The outcome distinguishes "the turn
+    /// failed" (.turnError) from "this polling chunk ran out of time"
+    /// (.timedOut): the caller may re-enter with the same turnId to
+    /// keep waiting, and must not treat a timeout as a failed turn.
+    func pollResult(turnId: String, deadline: Date) async -> PollOutcome {
+        guard let base = configuredURL else { return .timedOut }
         let url = base.appendingPathComponent("result").appendingPathComponent(turnId)
         while Date() < deadline {
             do {
@@ -133,15 +153,15 @@ final class BridgeClient: @unchecked Sendable {
                     let decoded = try JSONDecoder().decode(ResultResponse.self, from: data)
                     switch decoded.status {
                     case "done":
-                        guard let reply = decoded.replyText else { return nil }
-                        return BridgeResponse(
+                        guard let reply = decoded.replyText else { return .turnError }
+                        return .response(BridgeResponse(
                             replyText: reply,
                             audioBase64: decoded.audioBase64,
                             isMock: false,
                             turnId: turnId
-                        )
+                        ))
                     case "error":
-                        return nil
+                        return .turnError
                     default:
                         break // pending: keep polling
                     }
@@ -154,9 +174,9 @@ final class BridgeClient: @unchecked Sendable {
             // adding up to 5 s of pure waiting. The request is a tiny
             // JSON GET over LAN/tailnet, so the cost is negligible.
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if Task.isCancelled { return nil }
+            if Task.isCancelled { return .cancelled }
         }
-        return nil
+        return .timedOut
     }
 
     private struct AudioResponse: Decodable {

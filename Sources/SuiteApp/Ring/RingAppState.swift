@@ -446,6 +446,21 @@ final class RingAppState: ObservableObject {
             // Nothing spoken yet: fall through to bridge PCM / iOS TTS.
         }
         guard playbackToken == token else { return .iosTTS }
+        var response = response
+        if response.audioBase64 == nil, let turnId = response.turnId {
+            // The bridge no longer synthesizes the fallback audio up
+            // front (it held up the reply text). Fetch it on demand;
+            // give synthesis up to 30 s before dropping to iOS TTS.
+            if let audio = await bridge.fetchAudio(
+                turnId: turnId, deadline: Date().addingTimeInterval(30)) {
+                response = BridgeResponse(
+                    replyText: response.replyText,
+                    audioBase64: audio,
+                    isMock: response.isMock,
+                    turnId: turnId)
+            }
+            guard playbackToken == token else { return .iosTTS }
+        }
         return await player.playAndWait(response)
     }
 

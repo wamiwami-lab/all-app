@@ -39,9 +39,13 @@ targets:
         excludes:
           # Bundled via the explicit resources entry below.
           - Ring/Resources/JarvisReferenceB64.txt
+          - Ring/Resources/YachiyoReferenceB64.txt
       # Base64 text of the bundled Jarvis reference WAV (see RingApp's
       # project.yml for why this is not a Swift literal).
       - path: Sources/SuiteApp/Ring/Resources/JarvisReferenceB64.txt
+        buildPhase: resources
+      # Same treatment for the bundled Yachiyo reference WAV.
+      - path: Sources/SuiteApp/Ring/Resources/YachiyoReferenceB64.txt
         buildPhase: resources
     dependencies:
       - package: SendspinKit

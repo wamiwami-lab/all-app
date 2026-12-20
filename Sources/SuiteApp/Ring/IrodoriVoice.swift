@@ -226,6 +226,13 @@ final class IrodoriVoice: ObservableObject {
         }
     }
 
+    /// TEMPORARY CI bisect shim (not part of the persona design):
+    /// the pre-persona settings view, restored for one CI run to
+    /// localize the Swift 6 build failure, still calls this.
+    func setSampler(_ newSampler: IrodoriV5Sampler) {
+        setPersona(newSampler == .meanFlow ? .jarvis : .yachiyo)
+    }
+
     func downloadPddPack(_ sampler: IrodoriV5Sampler) {
         guard pddDownloading == nil, let copy = store.installed(.int8) else {
             message = "先に通常モデルをダウンロードしてください。"

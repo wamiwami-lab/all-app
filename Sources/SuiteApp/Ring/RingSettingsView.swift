@@ -88,30 +88,30 @@ private struct IrodoriSettingsSection: View {
             if voice.persona == .jarvis {
                 Toggle("コーラスエフェクト", isOn: $chorus)
             }
-            if voice.installed && voice.persona == .yachiyo {
-                if voice.pddDownloading == .pdd4 {
-                    ProgressView(value: voice.pddFraction ?? 0) {
-                        Text("ヤチヨ声用パックをダウンロード中…")
+            if voice.installed {
+                ForEach([IrodoriV5Sampler.pdd2, .pdd4], id: \.self) { sampler in
+                    if voice.pddDownloading == sampler {
+                        ProgressView(value: voice.pddFraction ?? 0) {
+                            Text("PDDパックをダウンロード中…")
+                        }
+                    } else if voice.pddInstalled[sampler] == true {
+                        Button(role: .destructive) {
+                            voice.deletePddPack(sampler)
+                        } label: {
+                            Label(
+                                "\(sampler == .pdd2 ? "PDD 2ステップ" : "PDD 4ステップ")パックを削除",
+                                systemImage: "trash")
+                        }
+                    } else {
+                        Button {
+                            voice.downloadPddPack(sampler)
+                        } label: {
+                            Label(
+                                "\(sampler == .pdd2 ? "PDD 2ステップ" : "PDD 4ステップ")パックを取得（約256MB）",
+                                systemImage: "arrow.down.circle")
+                        }
+                        .disabled(voice.pddDownloading != nil)
                     }
-                } else if voice.pddInstalled[.pdd4] == true {
-                    LabeledContent("ヤチヨ声用パック（PDD4）", value: "取得済み")
-                    Button(role: .destructive) {
-                        voice.deletePddPack(.pdd4)
-                    } label: {
-                        Label("ヤチヨ声用パックを削除", systemImage: "trash")
-                    }
-                } else {
-                    Button {
-                        voice.downloadPddPack(.pdd4)
-                    } label: {
-                        Label(
-                            "ヤチヨ声用パックを取得（約256MB）",
-                            systemImage: "arrow.down.circle")
-                    }
-                    .disabled(voice.pddDownloading != nil)
-                    Text("ヤチヨ声はPDD4パックがあると決まった条件で合成します。無い間は通常モデルで代用します。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
             }
             if voice.persona == .jarvis {

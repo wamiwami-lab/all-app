@@ -13,7 +13,7 @@ struct BridgeResponse {
     /// bridge now returns the reply text as soon as it exists and only
     /// synthesizes the JARVIS audio when asked, so the text no longer
     /// waits on TTS (2026-12-20 speed fix).
-    let turnId: String? = nil
+    let turnId: String?
 }
 
 /// Client for the K70 bridge (async start + polling).
@@ -227,7 +227,8 @@ final class BridgeClient: @unchecked Sendable {
         return BridgeResponse(
             replyText: "ブリッジ未接続のためモック応答です。『\(excerpt)』と聞きました。",
             audioBase64: nil,
-            isMock: true
+            isMock: true,
+            turnId: nil
         )
     }
 }

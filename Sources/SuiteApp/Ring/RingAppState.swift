@@ -259,7 +259,8 @@ final class RingAppState: ObservableObject {
                 }
                 lastTranscript = text
                 phase = .waitingBridge
-                guard let turnId = await bridge.startTurn(text: text) else {
+                guard let turnId = await bridge.startTurn(
+                    text: text, persona: voice.persona) else {
                     finishTurn(userText: text, response: BridgeClient.mock(for: text))
                     return
                 }
@@ -410,7 +411,7 @@ final class RingAppState: ObservableObject {
                 guard playbackToken == token else { return .irodori }
                 do {
                     var samples = try await voice.synthesize(sentence)
-                    if voice.chorusEnabled {
+                    if voice.chorusEffective {
                         // Chorus is a per-sample loop; keep it off the
                         // main thread (-Onone build). Copy to a let so
                         // the detached closure captures a Sendable value

@@ -61,6 +61,10 @@ struct ReplyCardView: View {
                 Text("話しかけてください")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+            } else if state.phase == .idle {
+                Text("待機しています")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             } else {
                 Text("返信を待っています")
                     .font(.subheadline)

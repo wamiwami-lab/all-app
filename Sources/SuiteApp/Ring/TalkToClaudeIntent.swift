@@ -38,7 +38,10 @@ final class TalkShortcutCenter {
 /// One-shot "show the Ring tab" request, set by the intent and
 /// consumed by SuiteRootView. A plain flag (not a queue): switching
 /// to the Ring tab once is all a shortcut launch needs.
-@MainActor
+/// Deliberately not @MainActor: SuiteRootView reads `shared` from a
+/// property initializer (nonisolated), which Swift 6 rejects for a
+/// MainActor-isolated type. All mutations happen on the main actor
+/// in practice (intent perform() and SwiftUI are both main-bound).
 final class RingTabRequest: ObservableObject {
     static let shared = RingTabRequest()
     @Published var pending = false

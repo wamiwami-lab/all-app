@@ -61,6 +61,7 @@ enum SuiteAppKind: CaseIterable {
 
 struct SuiteRootView: View {
     @State private var selection: SuiteAppKind = .music
+    @ObservedObject private var ringTabRequest = RingTabRequest.shared
 
     var body: some View {
         // The TabView container itself stays: it is what has always
@@ -87,6 +88,22 @@ struct SuiteRootView: View {
             appSwitcher
                 .padding(.leading, 12)
                 .padding(.top, 6)
+        }
+        // "Museに話す" App Shortcut: land on the Ring screen.
+        // onChange covers a warm launch (root view already alive);
+        // onAppear covers a cold launch where the intent fired
+        // before this view existed.
+        .onChange(of: ringTabRequest.pending) { _, pending in
+            if pending {
+                selection = .ring
+                ringTabRequest.consume()
+            }
+        }
+        .onAppear {
+            if ringTabRequest.pending {
+                selection = .ring
+                ringTabRequest.consume()
+            }
         }
     }
 

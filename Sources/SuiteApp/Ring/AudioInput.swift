@@ -45,7 +45,7 @@ enum AudioInputError: LocalizedError {
 /// at its own 2 s, which stays firmware-side and out of app control).
 final class MicrophoneInput: AudioInputSource {
     /// Continuous silence (seconds) after which recording auto-stops.
-    static let silenceLimit: TimeInterval = 1.5
+    static let silenceLimit: TimeInterval = 2.0
     /// averagePower (dBFS) below this counts as silence. Speech at a
     /// normal distance sits around -25…-35 dB, while the .voiceChat
     /// noise suppression keeps a quiet room's floor near -50 dB.

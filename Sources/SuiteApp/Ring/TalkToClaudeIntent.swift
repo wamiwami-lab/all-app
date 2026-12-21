@@ -82,3 +82,24 @@ struct TalkShortcuts: AppShortcutsProvider {
         )
     }
 }
+
+/// Custom URL scheme fallback for the App Shortcut above:
+/// `suiteapp://talk` does exactly what the intent does (open the
+/// Ring tab, toggle recording). It exists because on the user's
+/// device the App Shortcut never appeared in the Shortcuts action
+/// catalog even though Metadata.appintents ships inside the IPA
+/// (verified 2026-12-21; likely a shortcutsd catalog cache keyed by
+/// CFBundleVersion, which stayed "1" across every overwrite
+/// install). A URL needs no system indexing at all: the user adds
+/// the Shortcuts app's built-in "Open URL" action with this URL to
+/// their Action Button menu shortcut and it just works.
+enum TalkLink {
+    static let urlString = "suiteapp://talk"
+
+    @MainActor
+    static func handle(_ url: URL) {
+        guard url.scheme == "suiteapp", url.host == "talk" else { return }
+        RingTabRequest.shared.request()
+        TalkShortcutCenter.shared.requestToggleRecording()
+    }
+}

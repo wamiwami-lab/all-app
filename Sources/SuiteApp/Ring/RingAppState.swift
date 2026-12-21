@@ -169,6 +169,13 @@ final class RingAppState: ObservableObject {
             }
         }
         ringState = ring.state
+        // Silence auto-stop (mic path): MicrophoneInput fires this
+        // after 1.5 s of continuous silence; ending here is exactly
+        // the manual stop path, so the PTT button and the shortcut /
+        // URL toggle all send the turn the same way.
+        input.onSilenceAutoStop = { [weak self] in
+            Task { @MainActor [weak self] in self?.finishRecordingAndSend() }
+        }
         // Warm the on-device voice so the first reply does not pay the
         // Core ML first-load cost. Foreground launches only: a BLE wake
         // while asleep should not compete with recording/transcription.

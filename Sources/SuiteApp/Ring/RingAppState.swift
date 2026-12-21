@@ -233,6 +233,7 @@ final class RingAppState: ObservableObject {
         do {
             try input.startRecording()
             phase = .recording
+            ReplyLiveActivity.shared.startRecording()
         } catch {
             AudioSessionCoordinator.shared.endRingTurn()
             phase = .error(error.localizedDescription)
@@ -256,6 +257,7 @@ final class RingAppState: ObservableObject {
         AudioSessionCoordinator.shared.beginRingTurn()
         recordingFromRing = true
         phase = .recording
+        ReplyLiveActivity.shared.startRecording()
         // Keep the app alive from the very start of the utterance so the
         // whole turn completes even with the phone asleep: BLE wake ->
         // recording -> transcription -> bridge polling -> reply playback.
@@ -282,11 +284,13 @@ final class RingAppState: ObservableObject {
                 guard !text.isEmpty else {
                     player.stopKeepAlive()
                     AudioSessionCoordinator.shared.endRingTurn()
+                    ReplyLiveActivity.shared.endNow()
                     phase = .error("聞き取れませんでした。もう一度お試しください。")
                     return
                 }
                 lastTranscript = text
                 phase = .waitingBridge
+                ReplyLiveActivity.shared.updateThinking()
                 guard let turnId = await bridge.startTurn(
                     text: text, persona: voice.persona) else {
                     finishTurn(userText: text, response: BridgeClient.mock(for: text))
@@ -305,6 +309,7 @@ final class RingAppState: ObservableObject {
             } catch {
                 player.stopKeepAlive()
                 AudioSessionCoordinator.shared.endRingTurn()
+                ReplyLiveActivity.shared.endNow()
                 phase = .error(error.localizedDescription)
             }
         }
@@ -408,6 +413,7 @@ final class RingAppState: ObservableObject {
                 pendingUserText = nil
                 player.stopKeepAlive()
                 AudioSessionCoordinator.shared.endRingTurn()
+                ReplyLiveActivity.shared.endNow()
                 phase = .error("ブリッジでエラーが発生しました。もう一度お試しください。")
                 return
             case .cancelled:
@@ -419,6 +425,7 @@ final class RingAppState: ObservableObject {
                     pendingUserText = nil
                     player.stopKeepAlive()
                     AudioSessionCoordinator.shared.endRingTurn()
+                    ReplyLiveActivity.shared.endNow()
                     phase = .error("返答が時間内に届きませんでした。もう一度お試しください。")
                     return
                 }
@@ -442,15 +449,25 @@ final class RingAppState: ObservableObject {
     private func finishTurn(userText: String, response: BridgeResponse) {
         AudioSessionCoordinator.shared.ringTurnEnteredReplyPhase()
         currentReplyText = response.replyText
-        // If the app is in the background (locked / switched away while
-        // waiting), also surface the reply as a notification so it can
-        // be read on the Lock Screen. No-ops in the foreground.
-        ReplyNotifier.notify(replyText: response.replyText, isMock: response.isMock)
         phase = .playing
         let token = UUID()
         playbackToken = token
         Task { @MainActor [weak self] in
             guard let self else { return }
+            // Surface the reply off-screen: prefer the turn's Live
+            // Activity card (started at recording time); if no activity
+            // is carrying it (Live Activities disabled, or the start
+            // failed), fall back to a local notification. Mock replies
+            // go through neither — they are placeholders, not answers.
+            var onActivity = false
+            if !response.isMock {
+                onActivity = await ReplyLiveActivity.shared
+                    .showReply(response.replyText)
+            }
+            if !onActivity {
+                ReplyNotifier.notify(
+                    replyText: response.replyText, isMock: response.isMock)
+            }
             let kind = await self.speak(response, token: token)
             let stopped = self.playbackToken != token
             if !stopped { self.playbackToken = nil }
@@ -469,6 +486,14 @@ final class RingAppState: ObservableObject {
                 self.phase = .idle
                 self.player.stopKeepAlive()
                 AudioSessionCoordinator.shared.endRingTurn()
+                // Keep the reply card on the Lock Screen a little
+                // longer so it can be re-read after listening.
+                ReplyLiveActivity.shared.endAfterPlayback()
+            } else if stopped, self.phase == .playing {
+                // Stopped mid-playback: take the card down now. (If a
+                // new turn already took over the phase, its activity
+                // is not ours to end.)
+                ReplyLiveActivity.shared.endNow()
             }
         }
     }

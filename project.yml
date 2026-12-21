@@ -51,6 +51,10 @@ targets:
       - package: SendspinKit
       - package: IrodoriTTS
         product: IrodoriTTSV5
+      # Live Activity widget extension (ring reply card on the Lock
+      # Screen / Dynamic Island).
+      - target: SuiteWidgets
+        embed: true
       # System frameworks the Rust staticlib (libhaas_ffi.a) may
       # reference through std. embed: false is required (see RingApp
       # project.yml: without it the Copy step fails on CI).
@@ -188,7 +192,7 @@ targets:
               --deployment-aware-processing \
               --validate-assistant-intents \
               --no-app-shortcuts-localization
-            ANTP="${DEVELOPER_DIR}/usr/bin/appintentsnltrainingprocessor"
+            ANTP="${DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsnltrainingprocessor"
             if [ -x "$ANTP" ]; then
               "$ANTP" \
                 --infoplist-path "$APP_DIR/Info.plist" \
@@ -219,3 +223,32 @@ targets:
           mkdir -p "${SRCROOT}/build/Release-iphoneos"
           rm -rf "${SRCROOT}/build/Release-iphoneos/${WRAPPER_NAME}"
           cp -R "${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}" "${SRCROOT}/build/Release-iphoneos/"
+  # Widget extension hosting the ring reply Live Activity (the music
+  # player's MusicWidgets extension was dropped in the unification;
+  # this is a new, ring-only one). It compiles the shared attributes
+  # file from the ring sources plus its own views; the app publishes
+  # state through ReplyLiveActivity.
+  SuiteWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/SuiteWidgets
+      - path: Sources/SuiteApp/Ring/ReplyActivityAttributes.swift
+    info:
+      path: Sources/SuiteWidgets/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yachiyo.suiteapp.widgets
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Manual
+        # Same unsigned-build pins as the app target (the remote
+        # workflow lacks the CODE_SIGNING_*=NO flags).
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""

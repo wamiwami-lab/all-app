@@ -80,12 +80,27 @@ struct MainView: View {
                     .font(.footnote)
             }
 
-            if let latest = state.turns.first, state.phase == .idle || state.phase == .playing {
-                Text("Muse: \(latest.replyText)")
+            if let replyText = displayedReplyText {
+                Text("Muse: \(replyText)")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .lineLimit(4)
             }
+        }
+    }
+
+    /// Reply text shown under the status line. While playing, the
+    /// current turn's record is not in `turns` yet (it is inserted
+    /// after playback), so use the in-flight reply text; when idle,
+    /// the latest recorded turn is the same reply.
+    private var displayedReplyText: String? {
+        switch state.phase {
+        case .playing:
+            return state.currentReplyText ?? state.turns.first?.replyText
+        case .idle:
+            return state.turns.first?.replyText
+        default:
+            return nil
         }
     }
 

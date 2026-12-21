@@ -179,6 +179,29 @@ final class RingAppState: ObservableObject {
                 self?.resumePendingTurnIfNeeded()
             }
         }
+        // App Shortcut ("Museに話す") hand-off. The intent may have
+        // fired before this state existed (cold start); the center
+        // queues the request and replays it when the handler lands.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            TalkShortcutCenter.shared.installHandler { [weak self] in
+                self?.toggleShortcutRecording()
+            }
+        }
+    }
+
+    // MARK: - App Shortcut ("Museに話す")
+
+    /// Toggle used by the App Shortcut: a press while idle starts a
+    /// recording (the same path as the on-screen PTT button); a press
+    /// while recording stops and sends. The Action Button is a
+    /// momentary press, so press-and-hold semantics are unavailable.
+    func toggleShortcutRecording() {
+        if phase == .recording {
+            finishRecordingAndSend()
+        } else if phase == .idle {
+            beginRecording()
+        }
     }
 
     // MARK: - Permissions

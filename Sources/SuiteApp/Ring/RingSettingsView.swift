@@ -42,6 +42,8 @@ struct RingSettingsView: View {
 
                 IrodoriSettingsSection(voice: state.voice)
 
+                ReplyNotificationSettingsSection()
+
                 Section {
                     LabeledContent("優先", value: "端末内の声（Irodori、選択中の声）")
                     LabeledContent("次点", value: "ジャービス声（K70経由）")
@@ -262,6 +264,27 @@ private struct HaasSettingsSection: View {
             Button("削除", role: .destructive) { haas.deleteModel() }
         } message: {
             Text("約167MBのモデルを端末から削除します。文字起こしはiOS標準とKanariaのみに戻ります。")
+        }
+    }
+}
+
+/// Reply-as-notification toggle. The notification itself is posted by
+/// ReplyNotifier only when a turn finishes while the app is not in
+/// front, so it lands on the Lock Screen without duplicating the
+/// in-app reply text.
+private struct ReplyNotificationSettingsSection: View {
+    @AppStorage(ReplyNotifier.enabledDefaultsKey) private var enabled = true
+
+    var body: some View {
+        Section {
+            Toggle("返信を通知で表示", isOn: $enabled)
+                .onChange(of: enabled) { _, isOn in
+                    if isOn { ReplyNotifier.requestAuthorizationIfNeeded() }
+                }
+        } header: {
+            Text("通知")
+        } footer: {
+            Text("返信が届いたとき、アプリが背面にある場合にだけ返信文を通知として表示します（ロック画面でも読めます）。アプリを開いている間は通知は出ません。許可がまだの場合は、最初の返信のタイミングで許可を求めます。")
         }
     }
 }

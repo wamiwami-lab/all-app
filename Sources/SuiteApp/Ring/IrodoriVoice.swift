@@ -33,6 +33,12 @@ final class IrodoriVoice: ObservableObject {
     static let yachiyoStyle = "テンション高く、弾むように明るく、元気いっぱいに抑揚大きく、明るく澄んだ声で話す"
     static let yachiyoSeed: UInt32 = 4
 
+    /// Punctuation-free text long enough for the duration predictor to
+    /// pick the wide-frame DiT shape (frames > 128, i.e. over ~5 s of
+    /// speech). Used only to warm the PDD per-step models during
+    /// preload; never spoken.
+    static let warmupLongText = "今日はとても良い天気なので外に出かけて気持ちよく散歩をしながらいろいろな話をゆっくり楽しみたいと思います"
+
     /// Currently selected voice persona (Settings, two choices only).
     @Published private(set) var persona: VoicePersona = VoicePersona.current
 
@@ -326,6 +332,19 @@ final class IrodoriVoice: ObservableObject {
                 let engine = try self.makeEngine()
                 let request = try self.makeRequest(text: "おはようございます。")
                 _ = try await engine.preloadFirstSegment(request) { _ in }
+                if self.sampler != .meanFlow {
+                    // The short preload only loads the DiT shape its
+                    // frame count selects. A PDD voice pays one full
+                    // per-step model load for every other shape, so
+                    // warm the wide-frame shape here too instead of
+                    // stalling on it mid-reply.
+                    do {
+                        let longRequest = try self.makeRequest(text: Self.warmupLongText)
+                        _ = try await engine.preloadFirstSegment(longRequest) { _ in }
+                    } catch {
+                        // Silent: warmup only; real synthesis retries.
+                    }
+                }
                 self.warmed = true
             } catch {
                 // Silent: the real synthesis will surface any failure and

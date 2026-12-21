@@ -447,13 +447,11 @@ actor MAClient {
             }
             return t
         }
-        // Collapse only exact-uri duplicates: MATrack.id is the uri,
-        // so a repeated uri is the same row twice and breaks list
-        // identity. The same song under a different uri (another
-        // provider/release) is a distinct entry and stays — no
-        // re-ranking or cross-release de-duplication (see above).
-        var seen = Set<String>()
-        return mapped.filter { seen.insert($0.uri).inserted }
+        // No de-duplication: an exact-uri collapse added 2026-12-20
+        // was reverted 2026-12-22 at the user's request because it
+        // also removed rows they wanted to see. MA's rows are shown
+        // exactly as returned (see above).
+        return mapped
     }
 
     func playlists(limit: Int = 100) async throws -> [MAPlaylist] {

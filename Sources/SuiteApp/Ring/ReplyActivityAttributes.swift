@@ -16,6 +16,11 @@ struct ReplyActivityAttributes: ActivityAttributes {
 
     enum Phase: String, Codable, Hashable {
         case recording
+        /// Not recording: the mic is closed and the turn is between
+        /// recording and the bridge wait (transcription in flight).
+        /// Exists so the card never claims "録音中" while the user
+        /// is not actually recording.
+        case idle
         case thinking
         case reply
 
@@ -23,6 +28,7 @@ struct ReplyActivityAttributes: ActivityAttributes {
         var label: String {
             switch self {
             case .recording: return "録音中"
+            case .idle: return "待機中"
             case .thinking: return "考え中"
             case .reply: return "返信"
             }
@@ -31,6 +37,7 @@ struct ReplyActivityAttributes: ActivityAttributes {
         var systemImage: String {
             switch self {
             case .recording: return "mic.fill"
+            case .idle: return "pause.circle"
             case .thinking: return "ellipsis.bubble"
             case .reply: return "text.bubble.fill"
             }

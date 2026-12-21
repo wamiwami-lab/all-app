@@ -225,7 +225,15 @@ final class TrialModels {
         }
         if let slot {
             // Keep the common short and normal shapes ready without retaining every specialization.
-            let limit = slot == "dit" ? 6 : (slot == "decoder1" || slot == "decoder2") ? 3 : 2
+            // PDD samplers expand the DiT into one package per step
+            // (3 shapes x 4 steps = 12 for pdd4), each carrying a full
+            // ~256 MiB weight file. With the plain limit of 6 those step
+            // models evict each other whenever a reply mixes sentence
+            // lengths, and every eviction is a full MLModel reload,
+            // which made the PDD (Yachiyo) voice crawl. Keep the whole
+            // per-step set resident when overrides are in use.
+            let ditLimit = componentOverrides != nil ? 12 : 6
+            let limit = slot == "dit" ? ditLimit : (slot == "decoder1" || slot == "decoder2") ? 3 : 2
             if entries.count >= limit { entries.removeFirst() }
             cached[slot] = entries
         }

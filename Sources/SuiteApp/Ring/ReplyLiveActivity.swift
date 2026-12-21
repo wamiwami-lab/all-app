@@ -4,6 +4,7 @@ import Foundation
 /// Owns the Live Activity for the current voice turn.
 ///
 /// Lifecycle: `startRecording()` when a turn's recording begins,
+/// `updateIdle()` once recording stops (transcription in flight),
 /// `updateThinking()` while the bridge works, `showReply(_:)` when
 /// the reply text is final (returns whether a live activity is
 /// actually carrying it — the caller falls back to a plain local
@@ -21,6 +22,10 @@ final class ReplyLiveActivity {
 
     private var activity: Activity<ReplyActivityAttributes>?
     private var startTask: Task<Void, Never>?
+    /// Bumped whenever a turn starts or ends, so a phase update
+    /// still in flight from a dead turn cannot overwrite the card
+    /// of the turn that replaced it.
+    private var generation = 0
     private var lastState = ReplyActivityAttributes.ContentState(
         phase: .recording, replyText: "")
 
@@ -28,6 +33,7 @@ final class ReplyLiveActivity {
     /// previous turn and start a fresh one in the recording phase.
     func startRecording() {
         endLeftovers()
+        generation += 1
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         lastState = .init(phase: .recording, replyText: "")
         let attributes = ReplyActivityAttributes()
@@ -43,14 +49,37 @@ final class ReplyLiveActivity {
         }
     }
 
+    /// Recording has stopped but the turn is still being worked on
+    /// (transcription in flight): the card must stop claiming
+    /// "録音中" and show the standby phase instead.
+    /// Fire-and-forget; a no-op without an activity.
+    func updateIdle() {
+        updatePhase(.idle)
+    }
+
     /// The reply is being waited on (transcription done, bridge
     /// working). Fire-and-forget; a no-op without an activity.
     func updateThinking() {
-        guard activity != nil else { return }
-        lastState = .init(phase: .thinking, replyText: "")
-        let content = ActivityContent(state: lastState, staleDate: nil)
-        let current = activity
-        Task { await current?.update(content) }
+        updatePhase(.thinking)
+    }
+
+    /// Shared phase transition for the non-final phases. Waits for
+    /// a still-pending start request first: `activity` is only set
+    /// when `Activity.request` lands, and an update issued before
+    /// that (a very short recording, a fast transcription) used to
+    /// be silently dropped, leaving the card stuck on "録音中" for
+    /// the whole bridge wait.
+    private func updatePhase(_ phase: ReplyActivityAttributes.Phase) {
+        let pending = startTask
+        let issuedAt = generation
+        Task { [weak self] in
+            await pending?.value
+            guard let self, self.generation == issuedAt,
+                  let current = self.activity else { return }
+            self.lastState = .init(phase: phase, replyText: "")
+            await current.update(
+                ActivityContent(state: self.lastState, staleDate: nil))
+        }
     }
 
     /// Put the reply text on the card. Waits for a still-pending start
@@ -80,9 +109,27 @@ final class ReplyLiveActivity {
     }
 
     private func end(dismissalPolicy: ActivityUIDismissalPolicy) {
-        guard let current = activity else { return }
-        activity = nil
+        generation += 1
+        let issuedAt = generation
+        let pending = startTask
         startTask = nil
+        guard let current = activity else {
+            // The start request may still be in flight (a turn that
+            // died within moments of starting): end whatever lands,
+            // or the card appears afterwards stuck on "録音中" with
+            // no turn behind it. The generation check keeps this
+            // sweep away from a newer turn's activity.
+            guard let pending else { return }
+            Task { [weak self] in
+                await pending.value
+                guard let self, self.generation == issuedAt else { return }
+                for leftover in Activity<ReplyActivityAttributes>.activities {
+                    await leftover.end(nil, dismissalPolicy: .immediate)
+                }
+            }
+            return
+        }
+        activity = nil
         let final = ActivityContent(state: lastState, staleDate: nil)
         Task { await current.end(final, dismissalPolicy: dismissalPolicy) }
     }

@@ -160,7 +160,15 @@ targets:
             echo "Metadata.appintents missing at packaging time; generating it now"
             OBJ_DIR="${TARGET_TEMP_DIR}/Objects-normal/arm64"
             AMP="${DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor"
+            # --toolchain-dir is a required argument; the build system
+            # passes the cryptex-mounted Metal toolchain. Fall back to
+            # the default toolchain if the mount is not found.
+            TOOLCHAIN_DIR=$(ls -d /var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-*/Metal.xctoolchain 2>/dev/null | head -1)
+            if [ -z "$TOOLCHAIN_DIR" ]; then
+              TOOLCHAIN_DIR="${DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain"
+            fi
             "$AMP" \
+              --toolchain-dir "$TOOLCHAIN_DIR" \
               --module-name "${PRODUCT_MODULE_NAME}" \
               --sdk-root "${SDKROOT}" \
               --xcode-version "${XCODE_PRODUCT_BUILD_VERSION}" \

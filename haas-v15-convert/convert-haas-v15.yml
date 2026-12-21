@@ -1,0 +1,71 @@
+name: Convert Haas-ja-v1.5 to Core ML (manual)
+
+# Manual-only conversion job for the Haas-ja-v1.5 engine swap (RingApp/SuiteApp).
+# Converts the official .nemo checkpoint to a Core ML INT8 model directory with
+# pre-compiled .mlmodelc bundles, using the upstream Haas-ASR ondevice tooling.
+# Never runs automatically; trigger it from the Actions tab (workflow_dispatch).
+# Prepared 2026-12-22. See ~/workspace/haas-v15-convert/README.md (agent workspace).
+
+on:
+  workflow_dispatch:
+    inputs:
+      precision:
+        description: "Encoder precision (iPhone target is int8)"
+        type: choice
+        options:
+          - int8
+          - fp16
+        default: int8
+      compile:
+        description: "Pre-compile .mlmodelc bundles (macOS only)"
+        type: boolean
+        default: true
+
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - name: Check out Haas-ASR (conversion tooling, pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: third-intelligence/Haas-ASR
+          ref: b4c7a4f
+          path: Haas-ASR
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install conversion dependencies (NeMo + coremltools)
+        working-directory: Haas-ASR
+        run: uv sync --group ondevice
+
+      - name: Download the .nemo checkpoint (1.29 GB, Apache-2.0)
+        working-directory: Haas-ASR
+        run: |
+          curl -L --fail -o Haas-ja-v1.5.nemo \
+            "https://huggingface.co/third-intelligence/Haas-ja-v1.5/resolve/main/Haas-ja-v1.5.nemo"
+          ls -l Haas-ja-v1.5.nemo
+          # Expected size from the 2026-12-18 local copy: 1,285,447,680 bytes.
+          test "$(stat -f %z Haas-ja-v1.5.nemo)" = "1285447680"
+
+      - name: Convert .nemo -> Core ML (with pre-compile)
+        working-directory: Haas-ASR
+        run: |
+          ARGS="--nemo Haas-ja-v1.5.nemo --name Haas-ja-v1.5 --out outputs/coreml --precision ${{ inputs.precision }}"
+          if [ "${{ inputs.compile }}" = "true" ]; then ARGS="$ARGS --compile"; fi
+          uv run --group ondevice python -m ondevice.coreml.convert $ARGS
+
+      - name: Inspect the converted model directory
+        working-directory: Haas-ASR
+        run: |
+          du -sh outputs/coreml/*
+          find outputs/coreml -maxdepth 2 | sort
+          cat outputs/coreml/Haas-ja-v1.5-${{ inputs.precision }}/config.json
+
+      - name: Upload converted model as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: haas-ja-v15-coreml-${{ inputs.precision }}
+          path: Haas-ASR/outputs/coreml/Haas-ja-v1.5-${{ inputs.precision }}
+          retention-days: 30

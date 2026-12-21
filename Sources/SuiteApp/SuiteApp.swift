@@ -61,6 +61,7 @@ enum SuiteAppKind: CaseIterable {
 
 struct SuiteRootView: View {
     @State private var selection: SuiteAppKind = .music
+    @ObservedObject private var ringTabRequest = RingTabRequest.shared
 
     var body: some View {
         // The TabView container itself stays: it is what has always
@@ -87,6 +88,19 @@ struct SuiteRootView: View {
             appSwitcher
                 .padding(.leading, 12)
                 .padding(.top, 6)
+        }
+        // App Shortcut ("Museに話す") launch: jump to the Ring tab.
+        .onChange(of: ringTabRequest.pending) { _, pending in
+            if pending {
+                selection = .ring
+                ringTabRequest.consume()
+            }
+        }
+        .onAppear {
+            if ringTabRequest.pending {
+                selection = .ring
+                ringTabRequest.consume()
+            }
         }
     }
 

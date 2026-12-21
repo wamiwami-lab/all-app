@@ -112,6 +112,11 @@ enum Phase: Equatable {
 final class RingAppState: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var turns: [Turn] = []
+    /// Reply text of the turn currently playing. A Turn is only added
+    /// to `turns` after playback finishes, so during .playing the view
+    /// must show this instead of turns.first (which is still the
+    /// previous turn at that point).
+    @Published private(set) var currentReplyText: String?
     @Published private(set) var lastTranscript: String?
     @Published private(set) var micGranted = false
     @Published private(set) var speechGranted = false
@@ -436,6 +441,7 @@ final class RingAppState: ObservableObject {
     /// the unspoken remainder is read by the iOS voice.
     private func finishTurn(userText: String, response: BridgeResponse) {
         AudioSessionCoordinator.shared.ringTurnEnteredReplyPhase()
+        currentReplyText = response.replyText
         phase = .playing
         let token = UUID()
         playbackToken = token

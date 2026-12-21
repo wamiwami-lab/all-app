@@ -1,55 +1,6 @@
 import AppIntents
 import SwiftUI
 
-/// In-process hand-off between the "Museに話す" App Intent and
-/// RingAppState.
-///
-/// The intent runs inside the app process (openAppWhenRun), but on a
-/// cold launch it can fire before RingAppState exists. In that case
-/// the request is queued here and drained as soon as RingAppState
-/// installs its handler, so an Action Button press is never lost
-/// just because the app was still starting up.
-@MainActor
-final class TalkShortcutCenter {
-    static let shared = TalkShortcutCenter()
-
-    private var handler: (() -> Void)?
-    private var pendingRequest = false
-
-    /// Called from the intent's perform().
-    func requestToggleRecording() {
-        if let handler {
-            handler()
-        } else {
-            pendingRequest = true
-        }
-    }
-
-    /// Called once from RingAppState.init.
-    func installHandler(_ handler: @escaping () -> Void) {
-        self.handler = handler
-        if pendingRequest {
-            pendingRequest = false
-            handler()
-        }
-    }
-}
-
-/// One-shot "show the Ring tab" request, set by the intent and
-/// consumed by SuiteRootView. A plain flag (not a queue): switching
-/// to the Ring tab once is all a shortcut launch needs.
-/// Deliberately not @MainActor: SuiteRootView reads `shared` from a
-/// property initializer (nonisolated), which Swift 6 rejects for a
-/// MainActor-isolated type. All mutations happen on the main actor
-/// in practice (intent perform() and SwiftUI are both main-bound).
-final class RingTabRequest: ObservableObject {
-    static let shared = RingTabRequest()
-    @Published var pending = false
-
-    func request() { pending = true }
-    func consume() { pending = false }
-}
-
 /// "Museに話す" — opens the app on the Ring screen and toggles a
 /// voice turn: first press starts recording, second press stops and
 /// sends. This is the stand-in for the ring's button while the ring
@@ -63,8 +14,7 @@ struct TalkToClaudeIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        RingTabRequest.shared.request()
-        TalkShortcutCenter.shared.requestToggleRecording()
+        // bisect: no-op
         return .result()
     }
 }

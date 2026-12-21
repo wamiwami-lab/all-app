@@ -83,6 +83,17 @@ final class RemixManager: ObservableObject {
         Task { await submit(track) }
     }
 
+    /// Called by DirectPlayer when a saved track is removed from
+    /// the library: the downloaded Remix file goes with it. The
+    /// relay-side job is untouched, so re-saving the track later
+    /// re-downloads the same Remix instead of regenerating it.
+    func handleRemoved(_ track: DirectTrack) {
+        let f = Self.libraryDirectory()
+            .appendingPathComponent(Self.remixId(for: track.videoId) + ".mp3")
+        try? FileManager.default.removeItem(at: f)
+        downloaded.remove(track.videoId)
+    }
+
     func submit(_ track: DirectTrack) async {
         guard let relay else { return }
         if let status = await relay.submitRemix(track: track) {

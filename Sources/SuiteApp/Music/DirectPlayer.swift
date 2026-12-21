@@ -531,9 +531,19 @@ final class DirectPlayer: ObservableObject {
     }
 
     func removeFromLibrary(_ track: DirectTrack) {
-        if let f = libraryFile(for: track.videoId) {
+        // Delete every local file of the original: a track can
+        // have been re-saved in the other format after a quality
+        // upgrade, so do not stop at the first hit.
+        for ext in ["flac", "m4a"] {
+            let f = libraryDirectory()
+                .appendingPathComponent(track.videoId + "." + ext)
             try? FileManager.default.removeItem(at: f)
         }
+        // The downloaded Remix belongs to the saved track, so it
+        // goes with it. The relay-side job is kept, so saving the
+        // track again re-downloads the Remix as-is instead of
+        // regenerating it.
+        remix?.handleRemoved(track)
         savedTracks.removeAll { $0.videoId == track.videoId }
         persistLibrary()
     }

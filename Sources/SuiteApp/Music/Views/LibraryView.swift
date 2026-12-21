@@ -6,6 +6,7 @@ import SwiftUI
 /// download button; this view lists, plays and deletes them.
 struct LibraryView: View {
     @EnvironmentObject var state: MusicAppState
+    @State private var pendingDelete: DirectTrack?
 
     private var player: DirectPlayer { state.direct }
 
@@ -40,15 +41,35 @@ struct LibraryView: View {
                         } else {
                             Section {
                                 ForEach(Array(player.savedTracks.enumerated()), id: \.element.id) { idx, track in
-                                    LibraryRow(track: track, isCurrent: track.videoId == player.currentTrack?.videoId)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            Task { await state.playDirectList(player.savedTracks, index: idx) }
+                                    HStack(spacing: 10) {
+                                        LibraryRow(track: track, isCurrent: track.videoId == player.currentTrack?.videoId)
+                                            .contentShape(Rectangle())
+                                            .onTapGesture {
+                                                Task { await state.playDirectList(player.savedTracks, index: idx) }
+                                            }
+                                        // Explicit delete button (2026-12-22):
+                                        // swipe-to-delete existed but was easy
+                                        // to miss; the button always goes
+                                        // through the confirmation dialog so a
+                                        // saved download is never lost to a
+                                        // stray tap.
+                                        Button {
+                                            pendingDelete = track
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .foregroundStyle(.red.opacity(0.85))
+                                                .frame(minWidth: 44, minHeight: 44)
+                                                .contentShape(Rectangle())
                                         }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("ダウンロードを削除")
+                                    }
                                 }
                                 .onDelete { offsets in
-                                    for i in offsets {
-                                        player.removeFromLibrary(player.savedTracks[i])
+                                    // Swipe also goes through the
+                                    // confirmation dialog first.
+                                    if let first = offsets.first {
+                                        pendingDelete = player.savedTracks[first]
                                     }
                                 }
                             }
@@ -57,6 +78,25 @@ struct LibraryView: View {
                     }
                     .scrollContentBackground(.hidden)
                     .task { await state.remix.refresh() }
+                    .confirmationDialog(
+                        "ダウンロードを削除しますか？",
+                        isPresented: Binding(
+                            get: { pendingDelete != nil },
+                            set: { if !$0 { pendingDelete = nil } }
+                        ),
+                        titleVisibility: .visible,
+                        presenting: pendingDelete
+                    ) { track in
+                        Button("削除する", role: .destructive) {
+                            player.removeFromLibrary(track)
+                            pendingDelete = nil
+                        }
+                        Button("キャンセル", role: .cancel) {
+                            pendingDelete = nil
+                        }
+                    } message: { track in
+                        Text("「\(track.title)」の保存ファイルを削除します。もう一度聴くときは再ダウンロードになります。Remixのファイルも一緒に削除されます（再保存すれば戻ります）。")
+                    }
                 }
             }
             .background { AppBackground() }

@@ -4,6 +4,7 @@ struct NowPlayingView: View {
     @EnvironmentObject var state: MusicAppState
     @State private var showQueue = false
     @State private var showEQ = false
+    @State private var showRemoveConfirm = false
 
     /// Direct route only: is the playing track already in the
     /// persistent saved library?
@@ -51,6 +52,20 @@ struct NowPlayingView: View {
                     EQView()
                 }
                 .environmentObject(state)
+            }
+            .confirmationDialog(
+                "ダウンロードを削除しますか？",
+                isPresented: $showRemoveConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("削除する", role: .destructive) {
+                    if let t = state.direct.currentTrack {
+                        state.direct.removeFromLibrary(t)
+                    }
+                }
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("保存ファイルを削除します。もう一度聴くときは再ダウンロードになります。Remixのファイルも一緒に削除されます（再保存すれば戻ります）。")
             }
         }
     }
@@ -152,7 +167,10 @@ struct NowPlayingView: View {
                         Task {
                             guard let t = state.direct.currentTrack else { return }
                             if state.direct.isSaved(t) {
-                                state.direct.removeFromLibrary(t)
+                                // Deleting a download always asks
+                                // first (2026-12-22); saving stays
+                                // one tap.
+                                showRemoveConfirm = true
                             } else {
                                 await state.direct.saveToLibrary(t)
                             }

@@ -16,6 +16,10 @@ protocol AudioInputSource: AnyObject {
     /// Stop capturing and return the recorded audio file, if any.
     @discardableResult
     func stopRecording() -> URL?
+    /// Called when the input detects the end of the utterance by
+    /// itself (silence auto-stop). The owner reacts exactly like a
+    /// manual stop: finish the recording and send the turn.
+    var onSilenceAutoStop: (() -> Void)? { get set }
 }
 
 enum AudioInputError: LocalizedError {
@@ -30,9 +34,30 @@ enum AudioInputError: LocalizedError {
 
 /// iPhone-microphone input: records 16 kHz mono WAV, a good fit for the
 /// Speech framework's file-based recognition.
+///
+/// Silence auto-stop: while recording, the meter level is polled and
+/// `onSilenceAutoStop` fires after `silenceLimit` of continuous
+/// silence, so every microphone entry point (on-screen PTT hold,
+/// Action Button / URL-scheme toggle) ends the utterance the same
+/// way. The limit was unified at 1.5 s on 2026-12-22 (the older
+/// ~10 s figure in the spec was never actually implemented in this
+/// mic path — only the ring firmware ended recordings on silence,
+/// at its own 2 s, which stays firmware-side and out of app control).
 final class MicrophoneInput: AudioInputSource {
+    /// Continuous silence (seconds) after which recording auto-stops.
+    static let silenceLimit: TimeInterval = 1.5
+    /// averagePower (dBFS) below this counts as silence. Speech at a
+    /// normal distance sits around -25…-35 dB, while the .voiceChat
+    /// noise suppression keeps a quiet room's floor near -50 dB.
+    static let silenceThresholdDB: Float = -45
+
+    var onSilenceAutoStop: (() -> Void)?
+
     private var recorder: AVAudioRecorder?
     private var currentURL: URL?
+    private var silenceTimer: Timer?
+    private var lastAudibleDate = Date()
+    private var autoStopFired = false
 
     var isRecording: Bool { recorder?.isRecording ?? false }
 
@@ -74,16 +99,56 @@ final class MicrophoneInput: AudioInputSource {
             AVLinearPCMIsBigEndianKey: false,
         ]
         let rec = try AVAudioRecorder(url: url, settings: settings)
+        rec.isMeteringEnabled = true
         rec.prepareToRecord()
         guard rec.record() else { throw AudioInputError.startFailed }
         recorder = rec
         currentURL = url
+        startSilenceMonitor()
     }
 
     @discardableResult
     func stopRecording() -> URL? {
+        stopSilenceMonitor()
         recorder?.stop()
         recorder = nil
         return currentURL
+    }
+
+    // MARK: - Silence auto-stop
+
+    /// Poll the meter on the main run loop (startRecording is always
+    /// called from the main actor). The silence clock starts when
+    /// recording starts, so pressing the button and never speaking
+    /// also ends the recording after `silenceLimit`.
+    private func startSilenceMonitor() {
+        stopSilenceMonitor()
+        lastAudibleDate = Date()
+        autoStopFired = false
+        silenceTimer = Timer.scheduledTimer(
+            withTimeInterval: 0.1, repeats: true
+        ) { [weak self] _ in
+            self?.checkSilence()
+        }
+    }
+
+    private func stopSilenceMonitor() {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+    }
+
+    private func checkSilence() {
+        guard let rec = recorder, rec.isRecording else { return }
+        rec.updateMeters()
+        if rec.averagePower(forChannel: 0) >= Self.silenceThresholdDB {
+            lastAudibleDate = Date()
+            return
+        }
+        guard !autoStopFired,
+              Date().timeIntervalSince(lastAudibleDate) >= Self.silenceLimit
+        else { return }
+        autoStopFired = true
+        stopSilenceMonitor()
+        onSilenceAutoStop?()
     }
 }

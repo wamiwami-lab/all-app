@@ -250,6 +250,9 @@ final class RingAppState: ObservableObject {
     func finishRecordingAndSend() {
         guard phase == .recording, !recordingFromRing else { return }
         guard let fileURL = input.stopRecording() else {
+            // No recording to send: the turn is dead, so take the
+            // card down instead of leaving it stuck on "録音中".
+            ReplyLiveActivity.shared.endNow()
             phase = .idle
             AudioSessionCoordinator.shared.endRingTurn()
             return
@@ -285,6 +288,10 @@ final class RingAppState: ObservableObject {
     /// Shared pipeline for both inputs: transcribe -> bridge -> play.
     private func transcribeAndSend(fileURL: URL) {
         phase = .transcribing
+        // Recording is over: move the card off "録音中" to the
+        // standby phase for the transcription window; it advances
+        // to "考え中" once the bridge wait begins.
+        ReplyLiveActivity.shared.updateIdle()
         Task {
             do {
                 let text = try await transcribe(fileURL: fileURL)

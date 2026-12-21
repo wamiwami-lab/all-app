@@ -170,7 +170,7 @@ final class RingAppState: ObservableObject {
         }
         ringState = ring.state
         // Silence auto-stop (mic path): MicrophoneInput fires this
-        // after 1.5 s of continuous silence; ending here is exactly
+        // after 2 s of continuous silence; ending here is exactly
         // the manual stop path, so the PTT button and the shortcut /
         // URL toggle all send the turn the same way.
         input.onSilenceAutoStop = { [weak self] in

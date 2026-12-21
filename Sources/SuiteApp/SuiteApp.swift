@@ -14,12 +14,26 @@ struct SuiteApp: App {
     @StateObject private var ringState = RingAppState()
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        // Defensive refresh of the App Shortcut catalog entry. The
+        // system re-reads static intent metadata on install, but on
+        // the user's device the "Museに話す" shortcut never showed
+        // up in the Shortcuts action catalog (2026-12-21); calling
+        // this at launch is the documented way to force an update.
+        TalkShortcuts.updateAppShortcutParameters()
+    }
+
     var body: some Scene {
         WindowGroup {
             SuiteRootView()
                 .environmentObject(musicState)
                 .environmentObject(ringState)
                 .preferredColorScheme(.dark)
+                // suiteapp://talk — URL-scheme fallback for the App
+                // Shortcut (see TalkLink in TalkToClaudeIntent.swift).
+                .onOpenURL { url in
+                    TalkLink.handle(url)
+                }
                 .task {
                     await musicState.connect()
                 }

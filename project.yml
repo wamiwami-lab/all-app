@@ -145,6 +145,58 @@ targets:
       - name: Package unsigned IPA
         script: |
           set -e
+          # This script phase runs BEFORE the build system's own
+          # ExtractAppIntentsMetadata task (verified in the CI log of
+          # run 50753681812: script at 07:46:36.6, extraction writing
+          # Metadata.appintents at 07:46:37.6). Copying the .app here
+          # therefore shipped an IPA without Metadata.appintents, so
+          # the "Museに話す" App Shortcut never registered on device.
+          # Generate the metadata ourselves first when it is missing;
+          # the build system's later extraction into the same .app is
+          # harmless. Fail loudly if it still is not there: a green CI
+          # must not silently ship a shortcut-less IPA again.
+          APP_DIR="${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}"
+          if [ ! -f "$APP_DIR/Metadata.appintents/extract.actionsdata" ]; then
+            echo "Metadata.appintents missing at packaging time; generating it now"
+            OBJ_DIR="${TARGET_TEMP_DIR}/Objects-normal/arm64"
+            AMP="${DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor"
+            "$AMP" \
+              --module-name "${PRODUCT_MODULE_NAME}" \
+              --sdk-root "${SDKROOT}" \
+              --xcode-version "${XCODE_PRODUCT_BUILD_VERSION}" \
+              --platform-family iOS \
+              --deployment-target "${IPHONEOS_DEPLOYMENT_TARGET}" \
+              --bundle-identifier "${PRODUCT_BUNDLE_IDENTIFIER}" \
+              --output "$APP_DIR" \
+              --target-triple "arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}" \
+              --binary-file "${BUILT_PRODUCTS_DIR}/${EXECUTABLE_PATH}" \
+              --dependency-file "$OBJ_DIR/${PRODUCT_MODULE_NAME}_dependency_info.dat" \
+              --stringsdata-file "$OBJ_DIR/ExtractedAppShortcutsMetadata.stringsdata" \
+              --source-file-list "$OBJ_DIR/${PRODUCT_MODULE_NAME}.SwiftFileList" \
+              --metadata-file-list "${TARGET_TEMP_DIR}/${TARGET_NAME}.DependencyMetadataFileList" \
+              --static-metadata-file-list "${TARGET_TEMP_DIR}/${TARGET_NAME}.DependencyStaticMetadataFileList" \
+              --swift-const-vals-list "$OBJ_DIR/${PRODUCT_MODULE_NAME}.SwiftConstValuesFileList" \
+              --compile-time-extraction \
+              --deployment-aware-processing \
+              --validate-assistant-intents \
+              --no-app-shortcuts-localization
+            ANTP="${DEVELOPER_DIR}/usr/bin/appintentsnltrainingprocessor"
+            if [ -x "$ANTP" ]; then
+              "$ANTP" \
+                --infoplist-path "$APP_DIR/Info.plist" \
+                --temp-dir-path "${TARGET_TEMP_DIR}/ssu-manual" \
+                --bundle-id "${PRODUCT_BUNDLE_IDENTIFIER}" \
+                --product-path "$APP_DIR" \
+                --extracted-metadata-path "$APP_DIR/Metadata.appintents" \
+                --metadata-file-list "${TARGET_TEMP_DIR}/${TARGET_NAME}.DependencyMetadataFileList" \
+                --archive-ssu-assets || echo "warning: SSU training step failed; phrases may be degraded"
+            fi
+          fi
+          if [ ! -f "$APP_DIR/Metadata.appintents/extract.actionsdata" ]; then
+            echo "error: Metadata.appintents still missing; refusing to package a shortcut-less IPA" >&2
+            exit 1
+          fi
+          ls -R "$APP_DIR/Metadata.appintents"
           IPA_TMP=$(mktemp -d)
           mkdir -p "$IPA_TMP/Payload"
           cp -R "${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}" "$IPA_TMP/Payload/"

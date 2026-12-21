@@ -68,6 +68,16 @@ targets:
       path: Sources/SuiteApp/Info.plist
       properties:
         CFBundleDisplayName: SuiteApp
+        # Custom URL scheme: suiteapp://talk toggles a ring voice
+        # turn (see TalkLink in Ring/TalkToClaudeIntent.swift). It is
+        # the no-indexing fallback for the "Museに話す" App Shortcut,
+        # which never appeared in the Shortcuts action catalog on the
+        # user's device (2026-12-21). Users embed it in their own
+        # shortcut via the built-in "Open URL" action.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.yachiyo.suiteapp.talk
+            CFBundleURLSchemes:
+              - suiteapp
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -106,7 +116,12 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.yachiyo.suiteapp
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        # Bumped 1 -> 2 on 2026-12-22: shortcutsd caches the App
+        # Shortcut catalog keyed by CFBundleVersion, and every build
+        # so far shipped "1", so overwrite installs never re-indexed
+        # and "Museに話す" stayed invisible in Shortcuts. Bump this
+        # whenever intents/shortcuts change.
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Manual
@@ -243,7 +258,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yachiyo.suiteapp.widgets
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Manual

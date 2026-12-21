@@ -71,8 +71,8 @@ struct TalkShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: TalkToClaudeIntent(),
             phrases: [
-                "Museに話す",
                 "\(.applicationName)でMuseに話す",
+                "\(.applicationName)のMuseに話す",
             ],
             shortTitle: "Museに話す",
             systemImageName: "mic.fill"

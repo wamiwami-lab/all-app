@@ -179,6 +179,12 @@ final class RingAppState: ObservableObject {
                 self?.resumePendingTurnIfNeeded()
             }
         }
+        // "Museに話す" App Shortcut (Action Button etc.). Installing
+        // the handler also drains a request that arrived while the
+        // app was still launching.
+        TalkShortcutCenter.shared.installHandler { [weak self] in
+            self?.toggleShortcutRecording()
+        }
     }
 
     // MARK: - Permissions
@@ -219,6 +225,37 @@ final class RingAppState: ObservableObject {
             return
         }
         transcribeAndSend(fileURL: fileURL)
+    }
+
+    // MARK: - App Shortcut (Action Button etc.)
+
+    /// Toggle entry for the "Museに話す" App Shortcut, the
+    /// ring-button stand-in assignable to the Action Button, Control
+    /// Center, Back Tap and Vocal Shortcuts. Those triggers are a
+    /// momentary press, not a hold, so unlike the PTT button this
+    /// toggles: first press starts recording, second press stops and
+    /// sends — through the exact same pipeline as the PTT button
+    /// (AudioSessionCoordinator arbitration included).
+    /// Presses during a turn already in flight are ignored.
+    func toggleShortcutRecording() {
+        if phase == .recording {
+            finishRecordingAndSend()
+            return
+        }
+        guard phase == .idle || isErrorPhase else { return }
+        if isErrorPhase { phase = .idle }
+        guard permissionsOK else {
+            // Cold launch straight from the shortcut: the permission
+            // prompts may not have run yet. Ask first, then start.
+            Task {
+                await requestPermissions()
+                if permissionsOK, phase == .idle {
+                    beginRecording()
+                }
+            }
+            return
+        }
+        beginRecording()
     }
 
     // MARK: - Ring (BLE) input

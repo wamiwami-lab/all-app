@@ -442,6 +442,10 @@ final class RingAppState: ObservableObject {
     private func finishTurn(userText: String, response: BridgeResponse) {
         AudioSessionCoordinator.shared.ringTurnEnteredReplyPhase()
         currentReplyText = response.replyText
+        // If the app is in the background (locked / switched away while
+        // waiting), also surface the reply as a notification so it can
+        // be read on the Lock Screen. No-ops in the foreground.
+        ReplyNotifier.notify(replyText: response.replyText, isMock: response.isMock)
         phase = .playing
         let token = UUID()
         playbackToken = token

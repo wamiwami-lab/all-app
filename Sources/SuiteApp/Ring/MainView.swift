@@ -135,7 +135,7 @@ struct MainView: View {
 
     private var hintText: String {
         switch state.phase {
-        case .recording: return "離すと送信します"
+        case .recording: return "離すか、1.5秒黙ると送信します"
         case .idle: return "長押しで録音（指輪のボタンでもOK）"
         default: return " "
         }

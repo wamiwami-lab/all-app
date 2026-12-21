@@ -36,16 +36,13 @@ final class RelayClient: Sendable {
         let (data, _) = try await URLSession.shared.data(from: url)
         let raw = try JSONSerialization.jsonObject(with: data)
         let root = JSONValue.from(raw)
-        let tracks = (root["results"]?.array ?? []).compactMap { DirectTrack(relayJSON: $0) }
-        // YouTube Music's songs catalogue repeats the same videoId
-        // across releases (single / album / compilation), which made
-        // search results list the same song several times (verified
-        // live 2026-12-20). The relay now collapses duplicates too,
-        // but dedupe here as well so an older relay still yields a
-        // clean list; DirectTrack.id is the videoId, so duplicates
-        // also broke row identity. First occurrence wins.
-        var seen = Set<String>()
-        return tracks.filter { seen.insert($0.videoId).inserted }
+        // Results are shown exactly as the relay returns them,
+        // duplicates included: the same videoId can appear on
+        // several releases (single / album / compilation) under
+        // different albums/artwork. A videoId de-duplication added
+        // 2026-12-20 was reverted 2026-12-22 at the user's request
+        // because it also removed rows they wanted to see.
+        return (root["results"]?.array ?? []).compactMap { DirectTrack(relayJSON: $0) }
     }
 
     /// Typing-time search suggestions from the relay's /suggest

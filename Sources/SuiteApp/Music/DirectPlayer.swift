@@ -428,16 +428,54 @@ final class DirectPlayer: ObservableObject {
 
     private func localFile(for track: DirectTrack) async -> URL? {
         // Saved library copies live in Documents and are never
-        // purged by iOS; they win over the playback cache.
+        // purged by iOS; they win over the playback cache. Library
+        // copies are the user's explicit downloads and are NOT
+        // quality-refreshed here: deleting and re-saving a track
+        // is the documented way to upgrade those.
         if let lib = libraryFile(for: track.videoId) { return lib }
         let dir = cacheDirectory()
         // The relay serves FLAC (Opus source in a lossless wrap) when
         // it can, AAC m4a otherwise; accept either cache entry. FLAC
         // is checked first so an upgraded copy wins over a stale m4a.
+        var cached: URL?
         for ext in ["flac", "m4a", "mp3"] {
             let p = dir.appendingPathComponent(track.videoId + "." + ext)
-            if FileManager.default.fileExists(atPath: p.path) { return p }
+            if FileManager.default.fileExists(atPath: p.path) { cached = p; break }
         }
+        let isRemix = RemixManager.originalId(fromRemixId: track.videoId) != nil
+        guard let cached else {
+            return await downloadToCache(for: track, in: dir)
+        }
+        // HQ catch-up (2026-12-22): a cache entry downloaded before
+        // the relay's best-quality fetch existed can be a
+        // ~140kbps-era copy, and because the cache is checked before
+        // the network, the relay's lazy upgrade would never run for
+        // it — the old copy would keep playing forever (confirmed
+        // with 8tm9rXlcwBY, cached 2026-12-11). So an entry plays
+        // as-is only when the relay confirmed it as best quality
+        // (the "<videoId>.hq" sidecar, stamped from the relay's
+        // X-Audio-HQ response header at download time) or when a
+        // re-download was already attempted recently
+        // ("<videoId>.hqcheck", 24h). An unconfirmed entry is
+        // re-downloaded once: the relay upgrades its own copy
+        // first and serves the result, which then replaces the
+        // phone copy. If the re-download fails, the cached copy
+        // plays anyway — an upgrade must never break playback.
+        if isRemix || Self.isHQConfirmed(in: dir, videoId: track.videoId)
+            || Self.hqCheckIsFresh(in: dir, videoId: track.videoId) {
+            return cached
+        }
+        if let fresh = await downloadToCache(for: track, in: dir) {
+            return fresh
+        }
+        return cached
+    }
+
+    /// Download a track's audio from the relay into the playback
+    /// cache, deduplicating concurrent fetches per videoId, and
+    /// stamp the quality the relay served (its X-Audio-HQ response
+    /// header) into the sidecar files described in localFile().
+    private func downloadToCache(for track: DirectTrack, in dir: URL) async -> URL? {
         if let task = inflight[track.videoId] { return await task.value }
         // Remix tracks carry the synthetic id remix-<videoId> and
         // are normally pre-downloaded into the library by
@@ -452,12 +490,13 @@ final class DirectPlayer: ObservableObject {
             url = relay?.trackURL(videoId: track.videoId)
         }
         guard let url else { return nil }
+        let videoId = track.videoId
         let task = Task { () -> URL? in
             do {
                 var req = URLRequest(url: url)
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 let (tmp, resp) = try await Self.audioDownloadSession.download(for: req)
-                guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+                guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
                 let ext: String
                 if remixOriginal != nil || (resp.mimeType?.contains("mpeg") ?? false) {
                     ext = "mp3"
@@ -466,9 +505,21 @@ final class DirectPlayer: ObservableObject {
                 } else {
                     ext = "m4a"
                 }
-                let dest = dir.appendingPathComponent(track.videoId + "." + ext)
+                let dest = dir.appendingPathComponent(videoId + "." + ext)
+                // Drop sibling copies in the other formats: a
+                // stale pre-upgrade file must not shadow (or
+                // outlive) the fresh one.
+                for other in ["flac", "m4a", "mp3"] where other != ext {
+                    try? FileManager.default.removeItem(
+                        at: dir.appendingPathComponent(videoId + "." + other))
+                }
                 try? FileManager.default.removeItem(at: dest)
                 try FileManager.default.moveItem(at: tmp, to: dest)
+                if remixOriginal == nil {
+                    Self.recordHQState(
+                        in: dir, videoId: videoId,
+                        isHQ: http.value(forHTTPHeaderField: "X-Audio-HQ") == "1")
+                }
                 return dest
             } catch {
                 return nil
@@ -478,6 +529,39 @@ final class DirectPlayer: ObservableObject {
         let result = await task.value
         inflight[track.videoId] = nil
         return result
+    }
+
+    /// "<videoId>.hq" in the cache directory: the relay served
+    /// this track at its best quality (X-Audio-HQ: 1) when the
+    /// cached copy was downloaded.
+    private static func isHQConfirmed(in dir: URL, videoId: String) -> Bool {
+        FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent(videoId + ".hq").path)
+    }
+
+    /// "<videoId>.hqcheck" in the cache directory: a re-download
+    /// already happened and the relay still served the legacy
+    /// quality (e.g. its own upgrade attempt failed). The stamp
+    /// stays fresh for 24 hours so the whole file is not pulled
+    /// again on every play; the relay retries its side when its
+    /// cookies are refreshed, and this cadence lets the phone
+    /// follow along.
+    private static func hqCheckIsFresh(in dir: URL, videoId: String) -> Bool {
+        let p = dir.appendingPathComponent(videoId + ".hqcheck")
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: p.path),
+              let mtime = attrs[.modificationDate] as? Date else { return false }
+        return Date().timeIntervalSince(mtime) < 24 * 60 * 60
+    }
+
+    private static func recordHQState(in dir: URL, videoId: String, isHQ: Bool) {
+        let hq = dir.appendingPathComponent(videoId + ".hq")
+        let check = dir.appendingPathComponent(videoId + ".hqcheck")
+        if isHQ {
+            try? Data().write(to: hq)
+            try? FileManager.default.removeItem(at: check)
+        } else {
+            try? Data().write(to: check)
+        }
     }
 
     // MARK: - Saved library (persistent downloads)
@@ -562,15 +646,16 @@ final class DirectPlayer: ObservableObject {
         // regenerating it.
         remix?.handleRemoved(track)
         // Also drop the playback cache copies of this track (and
-        // of its Remix). localFile() prefers the cache over the
-        // network, so leaving them would make a re-save silently
-        // restore the old-quality file instead of fetching the
-        // upgraded one from the relay (found 2026-12-22).
+        // of its Remix), including the HQ sidecar stamps.
+        // localFile() prefers the cache over the network, so
+        // leaving them would make a re-save silently restore the
+        // old-quality file instead of fetching the upgraded one
+        // from the relay (found 2026-12-22).
         let cacheDir = cacheDirectory()
         for id in [track.videoId, "remix-" + track.videoId] {
             inflight[id]?.cancel()
             inflight[id] = nil
-            for ext in ["flac", "m4a", "mp3"] {
+            for ext in ["flac", "m4a", "mp3", "hq", "hqcheck"] {
                 let f = cacheDir.appendingPathComponent(id + "." + ext)
                 try? FileManager.default.removeItem(at: f)
             }

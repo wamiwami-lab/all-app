@@ -7,6 +7,7 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject var state: MusicAppState
     @State private var pendingDelete: DirectTrack?
+    @State private var confirmDeleteAll = false
 
     private var player: DirectPlayer { state.direct }
 
@@ -21,6 +22,34 @@ struct LibraryView: View {
                     )
                 } else {
                     List {
+                        // Bulk-remove progress, shown while a
+                        // "delete all" run is going (and until the
+                        // user dismisses the result).
+                        if let bulk = player.bulkRemove {
+                            Section {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if bulk.isRunning {
+                                        Text("削除中… \(bulk.done)/\(bulk.total) 曲")
+                                            .font(.subheadline.weight(.semibold))
+                                        ProgressView(value: Double(bulk.done),
+                                                     total: Double(max(bulk.total, 1)))
+                                        Button("中止", role: .destructive) {
+                                            player.cancelBulkRemove()
+                                        }
+                                        .font(.subheadline)
+                                    } else {
+                                        Text(bulk.wasCancelled
+                                             ? "中止しました（\(bulk.done) 曲を削除）"
+                                             : "削除が終わりました（\(bulk.done) 曲）")
+                                            .font(.subheadline)
+                                        Button("閉じる") { player.dismissBulkRemove() }
+                                            .font(.subheadline)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .listRowBackground(Color.white.opacity(0.06))
+                        }
                         // Remix playlist entry, always first:
                         // generated remixes of the saved tracks live
                         // behind this row, not mixed into the list.
@@ -97,10 +126,37 @@ struct LibraryView: View {
                     } message: { track in
                         Text("「\(track.title)」の保存ファイルを削除します。もう一度聴くときは再ダウンロードになります。Remixのファイルも一緒に削除されます（再保存すれば戻ります）。")
                     }
+                    .confirmationDialog(
+                        "保存済みの曲をすべて削除しますか？",
+                        isPresented: $confirmDeleteAll,
+                        titleVisibility: .visible
+                    ) {
+                        Button("すべて削除（\(player.savedTracks.count) 曲）", role: .destructive) {
+                            player.removeAllFromLibrary()
+                        }
+                        Button("やめる", role: .cancel) {}
+                    } message: {
+                        Text("\(player.savedTracks.count) 曲すべての保存ファイル・Remix・再生キャッシュを削除します。もう一度聴くときは再ダウンロードになります。")
+                    }
                 }
             }
             .background { AppBackground() }
             .navigationTitle("保存済み")
+            .toolbar {
+                // Delete-all entry point (2026-12-22). Only
+                // shown when there is something to delete; the
+                // confirmation dialog spells out the count.
+                if state.directMode && !player.savedTracks.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(role: .destructive) {
+                            confirmDeleteAll = true
+                        } label: {
+                            Label("全削除", systemImage: "trash")
+                        }
+                        .disabled(player.bulkRemove?.isRunning == true)
+                    }
+                }
+            }
             .toolbarColorScheme(.dark, for: .navigationBar)
         }
     }

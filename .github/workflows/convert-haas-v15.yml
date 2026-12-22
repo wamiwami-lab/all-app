@@ -30,7 +30,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: third-intelligence/Haas-ASR
-          ref: b4c7a4f
+          # Full SHA required: actions/checkout cannot fetch a short SHA
+          # (run 50965800998 failed at this step with git exit code 1).
+          ref: b4c7a4febb51c91ca8ec9d11e1851ae61022866c
           path: Haas-ASR
 
       - name: Set up uv

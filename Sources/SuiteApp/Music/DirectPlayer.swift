@@ -544,6 +544,20 @@ final class DirectPlayer: ObservableObject {
         // track again re-downloads the Remix as-is instead of
         // regenerating it.
         remix?.handleRemoved(track)
+        // Also drop the playback cache copies of this track (and
+        // of its Remix). localFile() prefers the cache over the
+        // network, so leaving them would make a re-save silently
+        // restore the old-quality file instead of fetching the
+        // upgraded one from the relay (found 2026-12-22).
+        let cacheDir = cacheDirectory()
+        for id in [track.videoId, "remix-" + track.videoId] {
+            inflight[id]?.cancel()
+            inflight[id] = nil
+            for ext in ["flac", "m4a", "mp3"] {
+                let f = cacheDir.appendingPathComponent(id + "." + ext)
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
         savedTracks.removeAll { $0.videoId == track.videoId }
         persistLibrary()
     }

@@ -25,6 +25,12 @@ jobs:
   convert:
     runs-on: macos-15
     timeout-minutes: 180
+    env:
+      # Pin Python for every uv invocation. The macos-15 runner's default
+      # Python is 3.15, but the locked onnxruntime (1.32.0) ships wheels only
+      # up to cp314, so `uv sync` failed with exit code 2 in run 50970741532.
+      # 3.12 matches the locally verified conversion environment.
+      UV_PYTHON: "3.12"
     steps:
       - name: Check out Haas-ASR (conversion tooling, pinned)
         uses: actions/checkout@v4

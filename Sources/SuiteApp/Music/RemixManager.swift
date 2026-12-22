@@ -34,6 +34,16 @@ final class RemixManager: ObservableObject {
 
     private var downloading: Set<String> = []
 
+    /// Same reasoning as DirectPlayer.audioDownloadSession: file
+    /// downloads must not be served from the shared HTTP cache
+    /// (URLCache), which survives our own file deletions.
+    private static let fileDownloadSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
     init() {
         refreshDownloaded()
     }
@@ -165,7 +175,9 @@ final class RemixManager: ObservableObject {
         downloading.insert(videoId)
         defer { downloading.remove(videoId) }
         do {
-            let (tmp, resp) = try await URLSession.shared.download(from: url)
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            let (tmp, resp) = try await Self.fileDownloadSession.download(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return }
             let attrs = try? FileManager.default
                 .attributesOfItem(atPath: tmp.path)

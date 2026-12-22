@@ -588,6 +588,55 @@ final class DirectPlayer: ObservableObject {
         persistLibrary()
     }
 
+    // MARK: - Bulk remove (delete the whole library)
+
+    /// Progress of a "delete all downloads" run. Each track's
+    /// removal is only a handful of file deletions, but with
+    /// 100+ saved tracks the whole run still takes a moment,
+    /// so it reports progress like bulk save does.
+    struct BulkRemoveState {
+        var total: Int
+        var done: Int = 0
+        var isRunning: Bool = true
+        var wasCancelled: Bool = false
+    }
+
+    @Published private(set) var bulkRemove: BulkRemoveState?
+    private var bulkRemoveTask: Task<Void, Never>?
+
+    /// Delete every saved track, each with exactly the same
+    /// scope as removeFromLibrary: library files (original +
+    /// Remix), playback-cache copies, URLCache entries and the
+    /// saved record (which also rewrites the index). Added
+    /// 2026-12-22: clearing a large library one row at a time
+    /// was too much manual work.
+    func removeAllFromLibrary() {
+        guard bulkRemove?.isRunning != true else { return }
+        let snapshot = savedTracks
+        guard !snapshot.isEmpty else { return }
+        bulkRemove = BulkRemoveState(total: snapshot.count)
+        bulkRemoveTask = Task { [weak self] in
+            guard let self else { return }
+            for track in snapshot {
+                if Task.isCancelled { break }
+                self.removeFromLibrary(track)
+                self.bulkRemove?.done += 1
+                // Let the progress UI breathe between tracks.
+                await Task.yield()
+            }
+            self.bulkRemove?.wasCancelled = Task.isCancelled
+            self.bulkRemove?.isRunning = false
+        }
+    }
+
+    func cancelBulkRemove() {
+        bulkRemoveTask?.cancel()
+    }
+
+    func dismissBulkRemove() {
+        if bulkRemove?.isRunning != true { bulkRemove = nil }
+    }
+
     // MARK: - Bulk save (whole playlist)
 
     /// Progress of a "save the whole playlist" run. Sequential by

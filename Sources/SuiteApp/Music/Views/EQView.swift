@@ -19,7 +19,8 @@ struct EQView: View {
             AppBackground()
             // No vertical ScrollView here on purpose: it would steal
             // the sliders' vertical drags. The content fits one
-            // screen; only the band row scrolls (horizontally).
+            // screen: the 18 bands sit in two rows of nine, all
+            // visible at once (see `sliders`).
             VStack(spacing: 22) {
                 header
                 sliders
@@ -50,14 +51,24 @@ struct EQView: View {
     }
 
     private var sliders: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(EQPreset.bands.indices, id: \.self) { i in
-                    bandColumn(i)
-                }
+        // Two rows of nine, all 18 bands on screen at once.
+        // This was a horizontal ScrollView until 2026-12-22, but
+        // each slider's DragGesture(minimumDistance: 0) won over
+        // the ScrollView's pan gesture, so horizontal drags on a
+        // slider changed its gain instead of scrolling: in
+        // practice only the first ~6 bands were reachable and
+        // bands 7-18 could not be seen or adjusted at all.
+        VStack(spacing: 18) {
+            bandRow(0..<9)
+            bandRow(9..<18)
+        }
+    }
+
+    private func bandRow(_ range: Range<Int>) -> some View {
+        HStack(alignment: .bottom, spacing: 4) {
+            ForEach(range, id: \.self) { i in
+                bandColumn(i)
             }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 4)
         }
     }
 
@@ -72,14 +83,14 @@ struct EQView: View {
                 get: { settings.gainsDb[i] },
                 set: { settings.setGain(band: i, db: $0) }
             ))
-            .frame(width: 38, height: 210)
+            .frame(width: 34, height: 170)
             .accessibilityLabel("\(Self.freqText(EQPreset.bands[i].1))ヘルツ")
             .accessibilityValue(String(format: "%.1fデシベル", gain))
             Text(Self.freqText(EQPreset.bands[i].1))
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.55))
         }
-        .frame(width: 44)
+        .frame(maxWidth: .infinity)
     }
 
     private var actions: some View {

@@ -83,6 +83,21 @@ final class DirectPlayer: ObservableObject {
     private var generation = 0
     private var progressTask: Task<Void, Never>?
     private var inflight: [String: Task<URL?, Never>] = [:]
+    /// Track audio downloads must never be satisfied by the
+    /// shared HTTP cache. URLSession.shared owns a disk URLCache
+    /// that lives outside our cache directory and survives
+    /// removeFromLibrary's file deletions; a bulk re-save after
+    /// deletion completed instantly with zero /track requests
+    /// reaching the relay (checked in the relay log 2026-12-22),
+    /// i.e. the files came back from that store instead of being
+    /// re-fetched. An ephemeral, cache-less session plus a reload
+    /// policy closes the hole for good.
+    private static let audioDownloadSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
     private var interruptionObserver: NSObjectProtocol?
     private var wasPlayingBeforeInterruption = false
 
@@ -439,7 +454,9 @@ final class DirectPlayer: ObservableObject {
         guard let url else { return nil }
         let task = Task { () -> URL? in
             do {
-                let (tmp, resp) = try await URLSession.shared.download(from: url)
+                var req = URLRequest(url: url)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                let (tmp, resp) = try await Self.audioDownloadSession.download(for: req)
                 guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
                 let ext: String
                 if remixOriginal != nil || (resp.mimeType?.contains("mpeg") ?? false) {
@@ -557,6 +574,15 @@ final class DirectPlayer: ObservableObject {
                 let f = cacheDir.appendingPathComponent(id + "." + ext)
                 try? FileManager.default.removeItem(at: f)
             }
+        }
+        // Also purge any shared-HTTP-cache entries for this
+        // track's URLs: copies held by URLCache live outside our
+        // directories and would otherwise resurrect the file on
+        // the next "download" without a network request.
+        for u in [relay?.trackURL(videoId: track.videoId),
+                  relay?.remixFileURL(videoId: track.videoId)]
+            .compactMap({ $0 }) {
+            URLCache.shared.removeCachedResponse(for: URLRequest(url: u))
         }
         savedTracks.removeAll { $0.videoId == track.videoId }
         persistLibrary()

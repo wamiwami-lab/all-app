@@ -249,6 +249,26 @@ final class DirectPlayer: ObservableObject {
         statusText = "直接再生: 停止"
     }
 
+    /// Whether the playback engine is currently running. The engine
+    /// keeps running across pause/stop (only the player node stops),
+    /// which is fine for music-only use.
+    var isEngineRunning: Bool { engine.isRunning }
+
+    /// Stop the engine itself (not just the player node) so another
+    /// in-process audio client — the ring microphone recorder — can
+    /// claim the audio I/O unit. A running AVAudioEngine keeps its
+    /// I/O unit alive across audio-session category changes, and the
+    /// recorder's own unit then cannot start (record() returned false
+    /// in every session category while route/inputs/permission all
+    /// looked healthy; regression found on device 2026-12-23).
+    /// Playback restarts the engine on the next play, so stopping it
+    /// here is recoverable.
+    func stopEngine() {
+        playerNode.stop()
+        engine.stop()
+        isPlaying = false
+    }
+
     func next() async {
         if !advanceInOrder(wrap: repeatMode == "all") {
             await startCurrent() // at the end with repeat off: restart

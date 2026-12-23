@@ -358,6 +358,19 @@ final class IrodoriVoice: ObservableObject {
                         // Silent: warmup only; real synthesis retries.
                     }
                 }
+                // Even both utterances together only load the shapes
+                // their own frame/context counts select — and context
+                // shifts with sentence length, so a typical reply
+                // sentence can select the one remaining shape and pay
+                // its full per-step loads mid-reply (18 s of load in
+                // the 2026-12-24 on-device breakdown, PDD4 voice).
+                // Load the whole selectable DiT set now, while
+                // nothing is waiting on it.
+                do {
+                    try await engine.warmDiTModels()
+                } catch {
+                    // Silent: warmup only; real synthesis retries.
+                }
                 self.warmed = true
             } catch {
                 // Silent: the real synthesis will surface any failure and

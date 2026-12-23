@@ -110,6 +110,15 @@ enum Phase: Equatable {
 /// and the persisted turn history.
 @MainActor
 final class RingAppState: ObservableObject {
+    /// Process-wide instance. The App's @StateObject and the
+    /// background App Intent (BackgroundTalkIntent) must drive the
+    /// SAME pipeline: a background launch creates no scene and no
+    /// view-owned state, so the intent reaches the pipeline through
+    /// here — and when the user later opens the app, the UI shows
+    /// this very instance's in-flight turn instead of a second,
+    /// idle state object.
+    static let shared = RingAppState()
+
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var turns: [Turn] = []
     /// Reply text of the turn currently playing. A Turn is only added
@@ -216,6 +225,17 @@ final class RingAppState: ObservableObject {
         }
     }
 
+    /// Toggle used by the background App Intent
+    /// (BackgroundTalkIntent, openAppWhenRun = false). Identical to
+    /// the shortcut toggle, except that a stale error phase is
+    /// cleared first: on the Lock Screen there is no banner to
+    /// dismiss, so without this the intent would look dead until
+    /// the user opened the app once.
+    func toggleBackgroundRecording() {
+        if isErrorPhase { resetToIdle() }
+        toggleShortcutRecording()
+    }
+
     // MARK: - Permissions
 
     func requestPermissions() async {
@@ -288,6 +308,16 @@ final class RingAppState: ObservableObject {
     /// Shared pipeline for both inputs: transcribe -> bridge -> play.
     private func transcribeAndSend(fileURL: URL) {
         phase = .transcribing
+        // Start the keep-alive NOW, not only once the bridge wait
+        // begins: in both input paths the recording has already
+        // stopped at this point (mic: stopRecording ran first; ring:
+        // the audio arrived over BLE), so the keep-alive's .playback
+        // session cannot disturb any capture — and the transcription
+        // window is no longer unprotected. A turn started from the
+        // background (Lock Screen intent) could otherwise be
+        // suspended mid-transcription and stall until the app is
+        // opened. Idempotent: the ring path already runs it.
+        player.startKeepAlive()
         // Recording is over: move the card off "録音中" to the
         // standby phase for the transcription window; it advances
         // to "考え中" once the bridge wait begins.

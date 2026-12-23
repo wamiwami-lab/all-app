@@ -349,6 +349,38 @@ final class MicrophoneInput: AudioInputSource {
         input.installTap(onBus: 0, bufferSize: 4096, format: hwFormat) {
             [weak self] buffer, _ in
             guard let self else { return }
+            // Level for the silence auto-stop, taken from the RAW
+            // input buffer (the input node's native float format),
+            // and buffers counted here. The converted buffer below
+            // is not guaranteed to expose float channel data (its
+            // processing format follows the file settings); a level
+            // read only from there can stay at -120 dB forever, and
+            // the silence monitor then kills a healthy recording
+            // after 2 s — the "starts, then cuts at once, nothing
+            // transcribed" symptom seen on device 2026-12-23.
+            var rawLevelSeen = false
+            if let channel = buffer.floatChannelData?[0],
+               buffer.frameLength > 0 {
+                let count = Int(buffer.frameLength)
+                var sumSquares: Float = 0
+                var peak: Float = 0
+                for i in 0..<count {
+                    let v = channel[i]
+                    sumSquares += v * v
+                    let a = abs(v)
+                    if a > peak { peak = a }
+                }
+                let rms = sqrt(sumSquares / Float(max(count, 1)))
+                self.tapLock.lock()
+                self.tapLevelDB = Float(
+                    20 * log10(Double(max(rms, 1e-7))))
+                let peakDB = Float(
+                    20 * log10(Double(max(peak, 1e-7))))
+                if peakDB > self.tapPeakDB { self.tapPeakDB = peakDB }
+                self.tapBufferCount += 1
+                self.tapLock.unlock()
+                rawLevelSeen = true
+            }
             let ratio = file.processingFormat.sampleRate / hwFormat.sampleRate
             let capacity = AVAudioFrameCount(
                 ceil(Double(buffer.frameLength) * ratio)) + 1024
@@ -367,8 +399,9 @@ final class MicrophoneInput: AudioInputSource {
                 return buffer
             }
             guard status != .error, out.frameLength > 0 else { return }
-            // Level from the converted (always float32) buffer.
-            if let channel = out.floatChannelData?[0] {
+            // Level fallback from the converted buffer, only when
+            // the raw input buffer above exposed no float data.
+            if !rawLevelSeen, let channel = out.floatChannelData?[0] {
                 let count = Int(out.frameLength)
                 var sumSquares: Float = 0
                 var peak: Float = 0
@@ -445,39 +478,43 @@ final class MicrophoneInput: AudioInputSource {
 
     func startRecording() throws {
         let session = AVAudioSession.sharedInstance()
-        // Round-2 diagnostics (2026-12-23): the round-1 fix (stop all
-        // in-process engines + deactivate/reactivate) did NOT cure the
-        // failure — record() still returns false even on the ladder's
-        // last rung (.record/.default) while the snapshot shows a
-        // healthy route, available input and granted permission. So
-        // this version records every step of every rung (see
-        // attemptRung) plus an environment probe, and adds rungs for
-        // the hypotheses round 1 could not separate: recorder
-        // settings (AAC 44.1 kHz, hardware-rate LPCM) and recorder
-        // creation timing (created before session activation). The
-        // full trace rides in the thrown error's detail, so one
-        // screenshot of the failure banner carries the whole picture.
-        // Round 3 (same day): the round-2 trace came back with
-        // prep=1 / rec=0 on EVERY rung and a healthy environment, so
-        // the engine input-tap path (attemptEngineRecording) now runs
-        // first and the ladder below is the fallback; see the H rung.
+        // Start-failure regression of 2026-12-23, root-caused by
+        // bisection: the 2026-12-22 build (ea85f39d) records fine on
+        // the same device and container, so the breakage sits in
+        // today's changes, not in the device. Three findings shape
+        // this implementation:
+        //
+        // 1. The Bluetooth-first input preference (ad2044f3) called
+        //    setPreferredInput(HFP) and then record() immediately.
+        //    An HFP route switch settles asynchronously; while it
+        //    has not settled, the recorder's input unit cannot start
+        //    and record() returns false. Below, the route is given
+        //    time to settle and the built-in mic is selected BEFORE
+        //    recording when it never settles.
+        // 2. The remaining failures cluster on starts while the app
+        //    is not open (background App Intent from the Lock Screen
+        //    / Action Button, per the user's own report): setActive
+        //    succeeds, yet the input unit of a background-state
+        //    process can need a beat to spin up, so one immediate
+        //    record() is not enough. tryRecorder retries briefly on
+        //    the SAME settled session.
+        // 3. The round-2 ladder (rungs B-G) reconfigured the session
+        //    half a dozen times per attempt and never once produced
+        //    a start on device; that churn is gone. The sequence is
+        //    again the 2026-12-22-proven one — activate, prefer,
+        //    record — plus the two fixes above. The engine input-tap
+        //    path (round 3) stays as the fallback, not the primary:
+        //    the recorder is the path the bisection proved.
+        //
+        // The per-step trace still rides in the thrown error, so a
+        // failure banner keeps the whole picture in one screenshot.
         var trace: [String] = [environmentProbe()]
-        // Start from a clean slate: deactivate first, so a half-active
-        // session state left by a previous turn (or another in-process
-        // client) cannot poison the activation below. RingAppState
-        // stops the in-process audio engines before this call for the
-        // same reason (2026-12-23 record() start-failure regression).
+        // Clean slate: a half-active session left by a previous turn
+        // (or another in-process client) must not poison activation.
+        // RingAppState stops the in-process audio engines before
+        // this call for the same reason.
         try? session.setActive(false, options: [.notifyOthersOnDeactivation])
 
-        // Input priority (user decision 2026-12-23): an earphone mic
-        // (Bluetooth HFP) wins when connected — the earphones sit close
-        // to the mouth, which beats the phone's far-field pickup. While
-        // an HFP input is in use the route is the call profile, so
-        // reply playback quality can drop; that is accepted, and the
-        // reply player re-selects the .playback category afterwards,
-        // which returns output to the normal route. Without a Bluetooth
-        // input, fall back to the built-in mic array; the bare default
-        // route can pick a far-field input in noise.
         var builtInInput: AVAudioSessionPortDescription?
         var bluetoothInput: AVAudioSessionPortDescription?
         if let inputs = session.availableInputs {
@@ -486,35 +523,56 @@ final class MicrophoneInput: AudioInputSource {
                 where: { $0.portType == .bluetoothHFP })
         }
 
-        // Rung A: the normal path — .playAndRecord/.voiceChat via
-        // activateSession (with its '!int' retry/reset semantics),
-        // Bluetooth-first input preference, HFP route wait, and the
-        // built-in fallback when the HFP route never settles.
         try activateSession(session)
         trace.append("A:act=ok")
-        var selectedBluetooth = false
+
+        // Input selection (user decision 2026-12-23: an earphone mic
+        // wins when connected). setPreferredInput only *asks* for a
+        // route; verify where the route actually landed before
+        // recording, and fall back to the built-in mic first when
+        // the HFP route never settles.
+        var onBluetooth = false
         if let bluetooth = bluetoothInput {
             try? session.setPreferredInput(bluetooth)
-            selectedBluetooth = true
+            waitForInputRoute(session, portType: .bluetoothHFP, timeout: 1.5)
+            onBluetooth = session.currentRoute.inputs.contains(
+                where: { $0.portType == .bluetoothHFP })
+            if !onBluetooth, let builtIn = builtInInput {
+                try? session.setPreferredInput(builtIn)
+                waitForInputRoute(session, portType: .builtInMic, timeout: 1.0)
+            }
         } else if let builtIn = builtInInput {
             try? session.setPreferredInput(builtIn)
         }
-        if selectedBluetooth {
-            // The HFP route switch settles asynchronously; recording
-            // before the input route exists makes record() return
-            // false. This wait is the fix for the regression the
-            // Bluetooth-first priority (2026-12-23) introduced:
-            // on-device failures with Side Search killed and music
-            // stopped showed exactly that record() refusal.
-            waitForInputRoute(session, portType: .bluetoothHFP, timeout: 1.5)
+        trace.append(onBluetooth ? "A:route=hfp" : "A:route=builtin")
+
+        if let started = tryRecorder(trace: &trace, label: "A") {
+            recordLog.notice(
+                "record started: \(trace.joined(separator: " | "), privacy: .public)")
+            recorder = started.rec
+            currentURL = started.url
+            startSilenceMonitor()
+            return
         }
-        // Rung H (round 3, 2026-12-23): the AVAudioEngine input-tap
-        // path, tried FIRST. The round-2 trace proved the recorder
-        // refuses (record() false) in every configuration while its
-        // prepare step succeeds, so the engine path is the primary
-        // recording route now; the recorder ladder below remains as
-        // the fallback (and, when both fail, its trace plus the H
-        // trace together pin the block below both APIs).
+
+        // The HFP route settled, yet the recorder would not start on
+        // it: one clean retry on the built-in mic beats no recording.
+        if onBluetooth, let builtIn = builtInInput {
+            try? session.setPreferredInput(builtIn)
+            waitForInputRoute(session, portType: .builtInMic, timeout: 1.0)
+            if let started = tryRecorder(trace: &trace, label: "Abt") {
+                recordLog.notice(
+                    "record started: \(trace.joined(separator: " | "), privacy: .public)")
+                recorder = started.rec
+                currentURL = started.url
+                startSilenceMonitor()
+                return
+            }
+        }
+
+        // Engine input-tap fallback (round 3): a different path into
+        // the same hardware, kept for the case the recorder is
+        // blocked below the session layer.
         if let engineURL = attemptEngineRecording(trace: &trace) {
             recordLog.notice(
                 "record started (engine): \(trace.joined(separator: " | "), privacy: .public)")
@@ -522,177 +580,45 @@ final class MicrophoneInput: AudioInputSource {
             startSilenceMonitor()
             return
         }
-        var started: (rec: AVAudioRecorder, url: URL)?
+
+        let detail = trace.joined(separator: " | ")
+            + " || " + sessionDiagnostics(session)
+        recordLog.error("record start failed: \(detail, privacy: .public)")
+        throw AudioInputError.startFailedWithDetail(detail)
+    }
+
+    /// Create a fresh recorder with the proven settings (LPCM
+    /// 16 kHz mono, unchanged since the path last worked on
+    /// 2026-12-22) and try to start it on the already-settled
+    /// session, retrying briefly: in a background-state process the
+    /// input unit can lag the successful setActive by a few hundred
+    /// milliseconds, and a retry on the same session turns that lag
+    /// into a slightly late start instead of a failure. Appends one
+    /// trace entry; returns the running recorder and its file URL.
+    private func tryRecorder(
+        trace: inout [String], label: String
+    ) -> (rec: AVAudioRecorder, url: URL)? {
+        let url = freshURL("wav")
+        let rec: AVAudioRecorder
         do {
-            let urlA = freshURL("wav")
-            let recA = try AVAudioRecorder(url: urlA, settings: lpcmSettings)
-            recA.isMeteringEnabled = true
-            var steps = "init=ok prep=\(recA.prepareToRecord() ? 1 : 0)"
-            var ok = recA.record()
-            steps += " rec=\(ok ? 1 : 0)"
-            if !ok {
-                Thread.sleep(forTimeInterval: 0.3)
-                _ = recA.prepareToRecord()
-                ok = recA.record()
-                steps += " rec2=\(ok ? 1 : 0)"
-            }
-            trace.append("A:" + steps)
-            if ok {
-                started = (recA, urlA)
-            } else if selectedBluetooth, let builtIn = builtInInput {
-                // Drop the Bluetooth preference and fall back to the
-                // built-in mic for this recording. A recording on the
-                // phone mic beats no recording when the HFP route
-                // never settles.
-                try? session.setPreferredInput(builtIn)
-                waitForInputRoute(session, portType: .builtInMic, timeout: 1.0)
-                let urlB = freshURL("wav")
-                if let recB = try? AVAudioRecorder(
-                    url: urlB, settings: lpcmSettings) {
-                    recB.isMeteringEnabled = true
-                    let prepB = recB.prepareToRecord()
-                    let okB = recB.record()
-                    trace.append(
-                        "Abt:init=ok prep=\(prepB ? 1 : 0) rec=\(okB ? 1 : 0)")
-                    if okB { started = (recB, urlB) }
-                } else {
-                    trace.append("Abt:init=ERR")
-                }
-            }
+            rec = try AVAudioRecorder(url: url, settings: lpcmSettings)
         } catch {
-            trace.append("A:init=ERR\((error as NSError).code)")
+            trace.append("\(label):init=ERR\((error as NSError).code)")
+            return nil
         }
-
-        // Rung B: same category as A, plain .default mode (drops the
-        // .voiceChat voice-processing unit). Fresh recorder, created
-        // after the session configuration settles.
-        if started == nil {
-            let url = freshURL("wav")
-            if let rec = attemptRung(
-                label: "B", session: session,
-                category: .playAndRecord, mode: .default,
-                options: [.allowBluetooth, .defaultToSpeaker],
-                url: url, settings: { _ in self.lpcmSettings },
-                preferBuiltIn: builtInInput, trace: &trace) {
-                started = (rec, url)
-            }
+        rec.isMeteringEnabled = true
+        var steps = "init=ok prep=\(rec.prepareToRecord() ? 1 : 0)"
+        var started = rec.record()
+        var tries = 1
+        while !started && tries < 4 {
+            Thread.sleep(forTimeInterval: 0.3)
+            _ = rec.prepareToRecord()
+            started = rec.record()
+            tries += 1
         }
-        // Rung C: record-only category.
-        if started == nil {
-            let url = freshURL("wav")
-            if let rec = attemptRung(
-                label: "C", session: session,
-                category: .record, mode: .default, options: [],
-                url: url, settings: { _ in self.lpcmSettings },
-                preferBuiltIn: builtInInput, trace: &trace) {
-                started = (rec, url)
-            }
-        }
-        // Rung D: the most vanilla recorder configuration there is —
-        // AAC 44.1 kHz mono .m4a, the Voice Memos recipe. Separates
-        // "recorder settings" from "session state": if only this
-        // rung starts, the LPCM settings are the blocker.
-        if started == nil {
-            let url = freshURL("m4a")
-            let aacSettings: [String: Any] = [
-                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-                AVSampleRateKey: 44_100,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-            ]
-            if let rec = attemptRung(
-                label: "D", session: session,
-                category: .playAndRecord, mode: .default,
-                options: [.allowBluetooth, .defaultToSpeaker],
-                url: url, settings: { _ in aacSettings },
-                preferBuiltIn: builtInInput, trace: &trace) {
-                started = (rec, url)
-            }
-        }
-        // Rung E: LPCM at the session's own sample rate (typically
-        // 48 kHz). Separates a hardware-rate / sample-rate-conversion
-        // refusal from everything else: the settings are computed
-        // after this rung's activation, from the live session.
-        if started == nil {
-            let url = freshURL("wav")
-            if let rec = attemptRung(
-                label: "E", session: session,
-                category: .playAndRecord, mode: .default,
-                options: [.allowBluetooth, .defaultToSpeaker],
-                url: url,
-                settings: { s in
-                    var hw = self.lpcmSettings
-                    hw[AVSampleRateKey] = s.sampleRate
-                    return hw
-                },
-                preferBuiltIn: builtInInput, trace: &trace) {
-                started = (rec, url)
-            }
-        }
-        // Rung F: creation-timing swap — the recorder is created and
-        // prepared BEFORE the session is configured/activated, and
-        // record() is only called afterwards. Every other rung
-        // creates the recorder after the session settles; if only
-        // this rung starts, creation timing is the blocker.
-        if started == nil {
-            var steps: [String] = []
-            let url = freshURL("wav")
-            do {
-                let recF = try AVAudioRecorder(url: url, settings: lpcmSettings)
-                recF.isMeteringEnabled = true
-                steps.append("init=ok")
-                steps.append("prep=\(recF.prepareToRecord() ? 1 : 0)")
-                do {
-                    try session.setCategory(
-                        .playAndRecord, mode: .default,
-                        options: [.allowBluetooth, .defaultToSpeaker])
-                    steps.append("cat=ok")
-                    try session.setActive(true, options: [])
-                    steps.append("act=ok")
-                } catch {
-                    steps.append("sess=ERR\((error as NSError).code)")
-                }
-                if let builtIn = builtInInput {
-                    try? session.setPreferredInput(builtIn)
-                }
-                let ok = recF.record()
-                steps.append("rec=\(ok ? 1 : 0)")
-                trace.append("F:" + steps.joined(separator: " "))
-                if ok { started = (recF, url) }
-            } catch {
-                steps.append("init=ERR\((error as NSError).code)")
-                trace.append("F:" + steps.joined(separator: " "))
-            }
-        }
-
-        // Rung G: input preference explicitly cleared. Every rung
-        // above either sets a preferred input (A/B/C/D/E) or inherits
-        // A's choice (F); if a stale preferred input is what poisons
-        // the recorder, only a rung that clears it can start.
-        if started == nil {
-            try? session.setPreferredInput(nil)
-            let url = freshURL("wav")
-            if let rec = attemptRung(
-                label: "G", session: session,
-                category: .playAndRecord, mode: .default,
-                options: [.allowBluetooth, .defaultToSpeaker],
-                url: url, settings: { _ in self.lpcmSettings },
-                preferBuiltIn: nil, trace: &trace) {
-                started = (rec, url)
-            }
-        }
-
-        guard let started else {
-            let detail = trace.joined(separator: " | ")
-                + " || " + sessionDiagnostics(session)
-            recordLog.error("record start failed: \(detail, privacy: .public)")
-            throw AudioInputError.startFailedWithDetail(detail)
-        }
-        recordLog.notice(
-            "record started: \(trace.joined(separator: " | "), privacy: .public)")
-        recorder = started.rec
-        currentURL = started.url
-        startSilenceMonitor()
+        steps += " rec=\(started ? 1 : 0) tries=\(tries)"
+        trace.append("\(label):" + steps)
+        return started ? (rec, url) : nil
     }
 
     /// One-line snapshot of the audio session for the failure banner:

@@ -81,11 +81,21 @@ final class MicrophoneInput: AudioInputSource {
             .playAndRecord, mode: .voiceChat,
             options: [.allowBluetooth, .defaultToSpeaker])
         try session.setActive(true, options: [])
-        // Prefer the front/bottom mic array input when available; the
-        // default route can pick a far-field input in noise.
-        if let inputs = session.availableInputs,
-           let builtIn = inputs.first(where: { $0.portType == .builtInMic }) {
-            try? session.setPreferredInput(builtIn)
+        // Input priority (user decision 2026-12-23): an earphone mic
+        // (Bluetooth HFP) wins when connected — the earphones sit close
+        // to the mouth, which beats the phone's far-field pickup. While
+        // an HFP input is in use the route is the call profile, so
+        // reply playback quality can drop; that is accepted, and the
+        // reply player re-selects the .playback category afterwards,
+        // which returns output to the normal route. Without a Bluetooth
+        // input, fall back to the built-in mic array; the bare default
+        // route can pick a far-field input in noise.
+        if let inputs = session.availableInputs {
+            if let bluetooth = inputs.first(where: { $0.portType == .bluetoothHFP }) {
+                try? session.setPreferredInput(bluetooth)
+            } else if let builtIn = inputs.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(builtIn)
+            }
         }
 
         let url = FileManager.default.temporaryDirectory

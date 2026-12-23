@@ -299,6 +299,13 @@ final class RingAppState: ObservableObject {
         guard phase == .idle, !recordingFromRing, !greetingInFlight else { return }
         let fromIntent = pendingIntentStart
         pendingIntentStart = false
+        // Start warming the on-device voice now, not only once the
+        // bridge wait begins: the recording, transcription and wait
+        // are all cover for the model loads, and after a memory
+        // warning dropped the engine this is the earliest point the
+        // next reply can be made load-free. A no-op when already
+        // warmed or already warming.
+        voice.preload()
         AudioSessionCoordinator.shared.beginRingTurn()
         // Stop every in-process audio engine before the recorder
         // configures the session (regression 2026-12-23: record()

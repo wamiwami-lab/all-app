@@ -51,6 +51,11 @@ final class IrodoriVoice: ObservableObject {
     @Published private(set) var installedBytes: UInt64?
     @Published private(set) var freeBytes: UInt64?
     @Published private(set) var message: String?
+    /// Human-readable breakdown of the most recent synthesis, shown in
+    /// Settings. The same numbers go to the unified log as
+    /// irodori_synth, but the user has no Mac to read that log with —
+    /// this is the on-device copy for latency reports (2026-12-24).
+    @Published private(set) var lastSynthesisReport: String?
     @Published private(set) var warmed = false
     @Published private(set) var pddInstalled: [IrodoriV5Sampler: Bool] = [:]
     @Published private(set) var pddDownloading: IrodoriV5Sampler?
@@ -393,6 +398,19 @@ final class IrodoriVoice: ObservableObject {
             metrics.ditComputeUnits ?? "unknown", metrics.segments,
             metrics.latentFrames, metrics.longestTextTokens)
         Self.latencyLog.info("\(latencyLine, privacy: .public)")
+        lastSynthesisReport = String(
+            format: "%@（%@）・%d文字・音声%.1f秒\n"
+                + "合計 %.0fms = 合成 %.0f + 読込 %.0f\n"
+                + "DiT %.0f / デコーダ %.0f / 長さ予測 %.0f / テキスト %.0f "
+                + "/ 参照 %.0f / スタイル %.0f\n"
+                + "RTF %.2f・計算 %@・フレーム %d・区間 %d",
+            persona.label, sampler.rawValue, sentence.count,
+            metrics.audioSeconds, metrics.elapsedMS, metrics.synthesisMS,
+            metrics.loadMS, metrics.ditMS, metrics.decoderMS,
+            metrics.durationMS, metrics.textMS, metrics.referenceMS,
+            metrics.styleMS, metrics.rtf,
+            metrics.ditComputeUnits ?? "不明", metrics.latentFrames,
+            metrics.segments)
         return result.samples
     }
 

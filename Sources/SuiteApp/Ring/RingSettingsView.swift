@@ -181,6 +181,17 @@ private struct IrodoriSettingsSection: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+
+            if let report = voice.lastSynthesisReport {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("直近の合成内訳（読み上げが遅いときの報告用）")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(report)
+                        .font(.footnote)
+                        .monospacedDigit()
+                }
+            }
         } header: {
             Text("端末内の声（Irodori）")
         } footer: {

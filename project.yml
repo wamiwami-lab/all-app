@@ -52,6 +52,17 @@ targets:
       # Same treatment for the bundled Yachiyo reference WAV.
       - path: Sources/SuiteApp/Ring/Resources/YachiyoReferenceB64.txt
         buildPhase: resources
+      # Pre-synthesized Jarvis greetings played before recording on
+      # intent-started turns (StartGreeting.swift; irodori-cpu PDD4
+      # Jarvis pipeline, same voice as the Echo TTS).
+      - path: Sources/SuiteApp/Ring/Resources/greeting-1.m4a
+        buildPhase: resources
+      - path: Sources/SuiteApp/Ring/Resources/greeting-2.m4a
+        buildPhase: resources
+      - path: Sources/SuiteApp/Ring/Resources/greeting-3.m4a
+        buildPhase: resources
+      - path: Sources/SuiteApp/Ring/Resources/greeting-4.m4a
+        buildPhase: resources
     dependencies:
       - package: SendspinKit
       - package: IrodoriTTS

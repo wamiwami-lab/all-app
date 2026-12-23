@@ -9,6 +9,8 @@ struct RingSettingsView: View {
     private var bridgeURL: String = RingConfig.defaultBridgeURLString
     @AppStorage(STTRoute.defaultsKey)
     private var sttRoute: String = STTRoute.auto.rawValue
+    @AppStorage(StartGreeting.defaultsKey)
+    private var startGreeting = true
 
     var body: some View {
         NavigationStack {
@@ -37,6 +39,14 @@ struct RingSettingsView: View {
                     Text("文字起こし")
                 } footer: {
                     Text("KanariaはK70上の音声認識で、駅などの騒音下でもiOS標準より聞き取れます。自動ではiOS標準とKanariaを並行に走らせ、先に聞き取れた方を使います（静かな場所ではiOS標準が速く、騒音下ではKanariaが拾います）。どちらも聞き取れなかったときは、モデル取得済みなら端末内のHaasで聞き直します（K70に届かないときの保険です）。録音音声はブリッジ経由でK70へ送られます（保存はされません）。Haasのみの経路では音声は端末外へ送られません。")
+                }
+
+                Section {
+                    Toggle("開始時の応答音声（ジャービス声）", isOn: $startGreeting)
+                } header: {
+                    Text("話しかけ開始")
+                } footer: {
+                    Text("アクションボタンやショートカット（Siri含む）から開始したときだけ、録音の前にジャービス声の短い応答（「はい、ご用命をどうぞ」など）を再生します。再生が終わってから録音が始まるので、応答が録音に入ることはありません。アプリ内のボタンから開始したときは再生しません。")
                 }
 
                 HaasSettingsSection(haas: state.haas)

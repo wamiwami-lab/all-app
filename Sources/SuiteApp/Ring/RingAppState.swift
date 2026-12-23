@@ -161,6 +161,15 @@ final class RingAppState: ObservableObject {
     /// after the app has been backgrounded (the bridge holds the result
     /// server-side for 15 minutes).
     private var pendingTurnId: String?
+    /// Set by the App Intent entry points when a press will START a
+    /// turn; consumed by beginRecording to decide whether the Jarvis
+    /// start greeting plays. The on-screen button never sets it.
+    private var pendingIntentStart = false
+    /// A start greeting is playing; the recorder starts when it ends.
+    private var greetingInFlight = false
+    /// resetToIdle landed while the greeting was playing: the
+    /// pending recorder start must not happen.
+    private var greetingAborted = false
     private var pendingUserText: String?
     private var isPolling = false
 
@@ -231,7 +240,13 @@ final class RingAppState: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             TalkShortcutCenter.shared.installHandler { [weak self] in
-                self?.toggleShortcutRecording()
+                guard let self else { return }
+                // Intent-originated start: eligible for the Jarvis
+                // start greeting (see beginRecording). The on-screen
+                // button calls toggleShortcutRecording directly and
+                // never sets this flag.
+                if self.phase == .idle { self.pendingIntentStart = true }
+                self.toggleShortcutRecording()
             }
         }
     }
@@ -258,6 +273,7 @@ final class RingAppState: ObservableObject {
     /// the user opened the app once.
     func toggleBackgroundRecording() {
         if isErrorPhase { resetToIdle() }
+        if phase == .idle { pendingIntentStart = true }
         toggleShortcutRecording()
     }
 
@@ -280,7 +296,9 @@ final class RingAppState: ObservableObject {
     // MARK: - PTT
 
     func beginRecording() {
-        guard phase == .idle, !recordingFromRing else { return }
+        guard phase == .idle, !recordingFromRing, !greetingInFlight else { return }
+        let fromIntent = pendingIntentStart
+        pendingIntentStart = false
         AudioSessionCoordinator.shared.beginRingTurn()
         // Stop every in-process audio engine before the recorder
         // configures the session (regression 2026-12-23: record()
@@ -305,6 +323,36 @@ final class RingAppState: ObservableObject {
         // synchronous now (see ReplyLiveActivity.startRecording),
         // so this ordering is exact, not racy.
         ReplyLiveActivity.shared.startRecording()
+        // Intent-started turns first play a short Jarvis-voice
+        // greeting and open the microphone only after it finishes,
+        // so the greeting is never recorded (user decision
+        // 2026-12-24; Bose long-press -> Siri -> this intent is the
+        // primary flow). In-app button starts skip it. Playback
+        // failure is fail-open: the turn proceeds silently.
+        if fromIntent, StartGreeting.enabled,
+           let greeting = StartGreeting.randomSamples() {
+            greetingInFlight = true
+            greetingAborted = false
+            Task { [weak self] in
+                guard let self else { return }
+                _ = await self.player.playFloatSamplesAndWait(
+                    greeting.samples, sampleRate: greeting.sampleRate,
+                    rate: 1)
+                self.greetingInFlight = false
+                guard !self.greetingAborted, self.phase == .idle else {
+                    // resetToIdle already tore the turn down.
+                    return
+                }
+                self.startRecorderNow()
+            }
+            return
+        }
+        startRecorderNow()
+    }
+
+    /// The recorder start itself, shared by the plain path and the
+    /// after-greeting path.
+    private func startRecorderNow() {
         do {
             try input.startRecording()
             phase = .recording
@@ -869,6 +917,10 @@ final class RingAppState: ObservableObject {
 
     /// Dismiss an error banner / stop any ongoing playback.
     func resetToIdle() {
+        // A greeting still playing belongs to a turn that is being
+        // torn down: stop the playback (which resumes the greeting
+        // task) and keep it from starting the recorder afterwards.
+        if greetingInFlight { greetingAborted = true }
         playbackToken = nil
         teardownStream()
         player.stop()

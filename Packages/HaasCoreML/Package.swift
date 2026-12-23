@@ -1,4 +1,4 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 import PackageDescription
 
 // Vendored copy of the HaasCoreML library from third-intelligence/Haas-ASR
@@ -10,10 +10,11 @@ import PackageDescription
 // ondevice/coreml/swift, which SwiftPM cannot reference as a remote
 // dependency (no Package.swift at the repository root). Only the library
 // target is kept; the upstream CLI / example-app / test targets are
-// dropped. Sources are byte-identical to upstream; the only change is
-// this manifest (tools version lowered to the project's 5.9, platforms
-// narrowed to iOS 18, -Onone for CI build speed like IrodoriTTS —
-// Core ML inference dominates runtime anyway).
+// dropped. Sources are byte-identical to upstream; the only changes in
+// this manifest are the dropped macOS platform and -Onone for CI build
+// speed like IrodoriTTS (Core ML inference dominates runtime anyway).
+// Tools stays at upstream's 6.0: .iOS(.v18) needs PackageDescription
+// 6.0, and swiftLanguageModes keeps the sources in Swift 5 mode.
 let package = Package(
     name: "HaasCoreML",
     platforms: [.iOS(.v18)],
@@ -27,5 +28,6 @@ let package = Package(
                 linkerSettings: [.linkedFramework("Accelerate"),
                                  .linkedFramework("AVFoundation"),
                                  .linkedFramework("CoreML")]),
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )

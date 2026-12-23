@@ -379,6 +379,30 @@ final class ReplyPlayer: NSObject {
         keepAliveEngine.stop()
         keepAliveRunning = false
     }
+
+    /// Whether the silent keep-alive engine is currently running
+    /// (diagnostics for recording-start failures).
+    var isKeepAliveRunning: Bool { keepAliveRunning }
+
+    /// Synchronously stop every engine this player owns (keep-alive
+    /// and reply playback) so the microphone recorder can claim the
+    /// audio I/O unit. Callers are main-actor UI / intent entry
+    /// points, not render callbacks, so the synchronous stop is safe
+    /// here (the delayed teardown in teardownPlaybackEngine exists
+    /// for callers inside a buffer completion handler). Added
+    /// 2026-12-23 for the record() start-failure regression: a
+    /// running engine keeps its I/O unit alive across session
+    /// category changes and blocks the recorder's unit from starting.
+    func stopAllEnginesNow() {
+        stopKeepAlive()
+        let engine = playbackEngine
+        let node = playbackNode
+        playbackNode = nil
+        playbackEngine = nil
+        node?.stop()
+        engine?.stop()
+        stop()
+    }
 }
 
 extension ReplyPlayer: AVSpeechSynthesizerDelegate {

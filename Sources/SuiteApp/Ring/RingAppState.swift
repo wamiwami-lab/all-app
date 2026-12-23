@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Speech
 import UIKit
 
@@ -148,6 +149,11 @@ final class RingAppState: ObservableObject {
     /// Identifies the current reply playback so resetToIdle() can abort
     /// the sentence loop instead of speaking the rest of the reply.
     private var playbackToken: UUID?
+
+    /// Stage-0 latency measurements (2026-12-23), same log category
+    /// as IrodoriVoice's per-sentence synthesis metrics.
+    private static let latencyLog = Logger(
+        subsystem: "suiteapp.ring", category: "latency")
 
     private static let turnsDefaultsKey = "turns.v1"
 
@@ -491,6 +497,9 @@ final class RingAppState: ObservableObject {
     /// reply falls through to the next route; if it fails part-way, only
     /// the unspoken remainder is read by the iOS voice.
     private func finishTurn(userText: String, response: BridgeResponse) {
+        // Stage-0 measurement: the reply text is final at this point;
+        // speak() logs how long it takes from here to the first sound.
+        let replyDeterminedAt = Date()
         AudioSessionCoordinator.shared.ringTurnEnteredReplyPhase()
         currentReplyText = response.replyText
         phase = .playing
@@ -512,7 +521,8 @@ final class RingAppState: ObservableObject {
                 ReplyNotifier.notify(
                     replyText: response.replyText, isMock: response.isMock)
             }
-            let kind = await self.speak(response, token: token)
+            let kind = await self.speak(
+                response, token: token, replyDeterminedAt: replyDeterminedAt)
             let stopped = self.playbackToken != token
             if !stopped { self.playbackToken = nil }
             let turn = Turn(
@@ -542,7 +552,8 @@ final class RingAppState: ObservableObject {
         }
     }
 
-    private func speak(_ response: BridgeResponse, token: UUID) async -> PlaybackKind {
+    private func speak(_ response: BridgeResponse, token: UUID,
+                       replyDeterminedAt: Date) async -> PlaybackKind {
         if voice.available {
             let sentences = IrodoriVoice.sentences(from: response.replyText)
             var spoken = 0
@@ -567,7 +578,21 @@ final class RingAppState: ObservableObject {
                     for (index, sentence) in sentences.enumerated() {
                         if Task.isCancelled { break }
                         do {
+                            let synthStartedAt = Date()
                             var samples = try await voice.synthesize(sentence)
+                            // Stage-0 measurement: sentence index,
+                            // character count, synthesis wall time and
+                            // the generated audio length (RTF derived
+                            // from the two). The SDK's own per-stage
+                            // breakdown is logged inside synthesize().
+                            let synthMS = Date().timeIntervalSince(synthStartedAt) * 1_000
+                            let audioSeconds = Double(samples.count) / 48_000
+                            let sentenceLine = String(
+                                format: "sentence_synth index=%d chars=%d "
+                                    + "synthesisMS=%.1f audioSeconds=%.3f rtf=%.3f",
+                                index, sentence.count, synthMS, audioSeconds,
+                                audioSeconds > 0 ? synthMS / 1_000 / audioSeconds : 0)
+                            Self.latencyLog.info("\(sentenceLine, privacy: .public)")
                             if voice.chorusEffective {
                                 // Chorus is a per-sample loop; keep it
                                 // off the main thread (-Onone build).
@@ -596,6 +621,16 @@ final class RingAppState: ObservableObject {
                     case .failure:
                         interrupted = true
                     case .success(let samples):
+                        if spoken == 0 {
+                            // Stage-0 measurement: reply text final
+                            // -> first sound (playback start of the
+                            // first sentence).
+                            let firstAudioMS = Date().timeIntervalSince(replyDeterminedAt) * 1_000
+                            let firstLine = String(
+                                format: "reply_to_first_audio ms=%.1f sentences=%d",
+                                firstAudioMS, sentences.count)
+                            Self.latencyLog.info("\(firstLine, privacy: .public)")
+                        }
                         let played = await player.playFloatSamplesAndWait(
                             samples, sampleRate: 48_000,
                             rate: voice.playbackSpeed)

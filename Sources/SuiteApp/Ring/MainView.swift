@@ -1,13 +1,20 @@
 import SwiftUI
 
-/// Main screen: one big push-to-talk button.
+/// Main screen: one big record button.
 ///
-/// Hold to record (the stand-in for the ring's button), release to send.
-/// The recognized text and Muse's reply for the latest turn are shown
-/// under the button.
+/// Tap to start recording, tap again to stop and send (the same
+/// toggle the App Shortcut uses; the stand-in for the ring's
+/// button). The recognized text and Muse's reply for the latest
+/// turn are shown under the button.
+///
+/// It used to be push-to-talk — a zero-distance DragGesture began
+/// recording on press and sent on release — but a quick tap then
+/// started and stopped the recording within the same touch, so a
+/// turn only survived while the button was physically held down
+/// (found on device 2026-12-23: "長押ししたらできる"). The toggle
+/// removes that failure mode entirely.
 struct MainView: View {
     @EnvironmentObject private var state: RingAppState
-    @State private var pressing = false
 
     var body: some View {
         NavigationStack {
@@ -58,7 +65,7 @@ struct MainView: View {
                     Text("あなた: \(text)")
                         .font(.body)
                 } else {
-                    Text("ボタンを押している間、話しかけてください。")
+                    Text("ボタンをタップして話しかけてください。")
                         .foregroundStyle(.secondary)
                 }
             case .recording:
@@ -107,37 +114,41 @@ struct MainView: View {
     private var pttButton: some View {
         let active = state.phase == .recording
         let busy = !(state.phase == .idle || state.phase == .recording)
-        return Circle()
-            .fill(active ? Color.red : Color.orange)
-            .frame(width: 180, height: 180)
-            .overlay {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 64))
-                    .foregroundStyle(.white)
-            }
-            .scaleEffect(pressing && !busy ? 0.94 : 1.0)
-            .opacity(busy ? 0.5 : 1.0)
-            .animation(.easeInOut(duration: 0.12), value: pressing)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard !pressing else { return }
-                        pressing = true
-                        state.beginRecording()
-                    }
-                    .onEnded { _ in
-                        pressing = false
-                        state.finishRecordingAndSend()
-                    }
-            )
-            .accessibilityLabel("押している間録音するボタン")
+        return Button {
+            state.toggleShortcutRecording()
+        } label: {
+            Circle()
+                .fill(active ? Color.red : Color.orange)
+                .frame(width: 180, height: 180)
+                .overlay {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 64))
+                        .foregroundStyle(.white)
+                }
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .opacity(busy ? 0.5 : 1.0)
+        .disabled(busy)
+        .accessibilityLabel("タップで録音を開始・停止するボタン")
     }
 
     private var hintText: String {
         switch state.phase {
-        case .recording: return "離すか、2秒黙ると送信します"
-        case .idle: return "長押しで録音（指輪のボタンでもOK）"
+        case .recording: return "もう一度タップするか、2秒黙ると送信します"
+        case .idle: return "タップで録音開始（指輪のボタンでもOK）"
         default: return " "
         }
+    }
+}
+
+/// Press feedback for the mic button: a brief scale-down while the
+/// finger is down, replacing the old DragGesture press tracking
+/// (which doubled as the recording control — see the MainView
+/// header comment for why that had to go).
+private struct PressScaleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .animation(.easeInOut(duration: 0.12), value: configuration.isPressed)
     }
 }

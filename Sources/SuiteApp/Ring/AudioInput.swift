@@ -24,10 +24,18 @@ protocol AudioInputSource: AnyObject {
 
 enum AudioInputError: LocalizedError {
     case startFailed
+    /// Another app holds a non-interruptible audio session
+    /// (AVAudioSessionErrorCodeCannotInterruptOthers, OSStatus
+    /// '!int' = 560557684), so our session could not activate even
+    /// after retries. Seen on device 2026-12-23 while Side Search
+    /// (side-button assistant experiment) was holding the mic.
+    case cannotInterrupt
 
     var errorDescription: String? {
         switch self {
         case .startFailed: return "録音を開始できませんでした。"
+        case .cannotInterrupt:
+            return "ほかのアプリが音声を使用しているため、録音を開始できませんでした。そのアプリを閉じてからもう一度試してください。"
         }
     }
 }
@@ -69,18 +77,45 @@ final class MicrophoneInput: AudioInputSource {
         }
     }
 
-    func startRecording() throws {
-        let session = AVAudioSession.sharedInstance()
+    /// OSStatus for AVAudioSessionErrorCodeCannotInterruptOthers
+    /// ('!int'): another app is using audio in a way our session
+    /// cannot interrupt (e.g. Side Search actively listening).
+    private static let cannotInterruptCode = 560_557_684
+
+    /// Configure and activate the session, retrying briefly while
+    /// another app's session winds down. A competing app that just
+    /// finished (assistant UI dismissed, call ending) often releases
+    /// the session within a few hundred milliseconds, so a short
+    /// retry turns a hard failure into a slightly late start. A
+    /// persistent conflict maps to a readable error instead of the
+    /// raw OSStatus text the session throws.
+    private func activateSession(_ session: AVAudioSession) throws {
         // playAndRecord so the reply can be played back through the same
         // session. .voiceChat mode turns on the system's echo
         // cancellation / noise suppression / automatic gain, which is
         // what keeps speech intelligible in station noise; .spokenAudio
         // left the raw noisy signal for the recognizer to choke on.
         // allowBluetooth lets earphone mics be used when connected.
-        try session.setCategory(
-            .playAndRecord, mode: .voiceChat,
-            options: [.allowBluetooth, .defaultToSpeaker])
-        try session.setActive(true, options: [])
+        for attempt in 0..<3 {
+            do {
+                try session.setCategory(
+                    .playAndRecord, mode: .voiceChat,
+                    options: [.allowBluetooth, .defaultToSpeaker])
+                try session.setActive(true, options: [])
+                return
+            } catch {
+                let isInterruptConflict =
+                    (error as NSError).code == Self.cannotInterruptCode
+                guard isInterruptConflict else { throw error }
+                if attempt == 2 { throw AudioInputError.cannotInterrupt }
+                Thread.sleep(forTimeInterval: 0.35)
+            }
+        }
+    }
+
+    func startRecording() throws {
+        let session = AVAudioSession.sharedInstance()
+        try activateSession(session)
         // Input priority (user decision 2026-12-23): an earphone mic
         // (Bluetooth HFP) wins when connected — the earphones sit close
         // to the mouth, which beats the phone's far-field pickup. While
@@ -111,7 +146,16 @@ final class MicrophoneInput: AudioInputSource {
         let rec = try AVAudioRecorder(url: url, settings: settings)
         rec.isMeteringEnabled = true
         rec.prepareToRecord()
-        guard rec.record() else { throw AudioInputError.startFailed }
+        if !rec.record() {
+            // A Bluetooth HFP route selected just above settles
+            // asynchronously; the first record() can refuse while
+            // the route is still switching. One short retry covers
+            // that window (seen on device 2026-12-23 as a bare
+            // "録音を開始できませんでした。").
+            Thread.sleep(forTimeInterval: 0.3)
+            rec.prepareToRecord()
+            guard rec.record() else { throw AudioInputError.startFailed }
+        }
         recorder = rec
         currentURL = url
         startSilenceMonitor()

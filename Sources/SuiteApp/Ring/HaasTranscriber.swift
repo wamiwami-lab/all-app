@@ -367,7 +367,13 @@ final class HaasTranscriber: ObservableObject {
             do {
                 let scoped = fileURL.startAccessingSecurityScopedResource()
                 defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
-                let samples = try HaasCoreML.loadAudio(url: fileURL)
+                // Decoding and resampling a near-minute file does not
+                // belong on the main actor; the security scope stays
+                // held across the await because this task's defer only
+                // runs once the whole body finishes.
+                let samples = try await Task.detached(
+                    priority: .userInitiated
+                ) { try HaasCoreML.loadAudio(url: fileURL) }.value
                 guard !samples.isEmpty else {
                     throw HaasError.enrollmentUnreadable
                 }
@@ -608,13 +614,74 @@ actor HaasEngineBox {
         }
     }
 
+    /// The voiceprint of an enrollment, computed in segments of at
+    /// most ten seconds and combined the way the engine's own
+    /// documentation prescribes for several enrollments of one
+    /// speaker: average the voiceprints, then normalise the average
+    /// to unit length.
+    ///
+    /// Why segment at all: the speaker network's front end computes
+    /// its spectrogram as convolutions over the raw waveform, so one
+    /// prediction over a near-maximum enrollment (the first real file
+    /// was 56.7 s, 907,605 samples) materialises intermediates on the
+    /// order of a gigabyte on the GPU, and the app died during
+    /// enrollment on device — no error, just gone, the signature of a
+    /// memory kill. Ten-second segments cap each prediction's
+    /// intermediates at a few hundred megabytes at most. A tail
+    /// shorter than the model's minimum cannot be embedded alone, so
+    /// it is folded into the previous segment (which stays far under
+    /// the model's maximum).
     func voiceprint(directory: URL, samples: [Float]) async -> [Float]? {
         await acquire()
         defer { release() }
         guard let engine = await loadEngine(directory: directory)
         else { return nil }
+        guard let seconds = engine.config.enrollmentSeconds,
+              seconds.count == 2
+        else { return nil }
+        let rate = engine.config.sampleRate
+        let minimum = Int((seconds[0] * Double(rate)).rounded())
+        let maximum = Int((seconds[1] * Double(rate)).rounded())
+        let segmentLength = min(10 * rate, maximum)
+        guard segmentLength >= minimum else { return nil }
+        // Enrollment does not use the ASR encoder; free any window
+        // functions an earlier transcription loaded, because memory
+        // headroom is the whole point of this change. They reload
+        // lazily on the next transcription.
+        engine.releaseEncoder()
+        var segments: [ArraySlice<Float>] = []
+        var start = 0
+        while start < samples.count {
+            let end = min(samples.count, start + segmentLength)
+            segments.append(samples[start..<end])
+            start = end
+        }
+        if segments.count > 1, let last = segments.last,
+           last.count < minimum {
+            let previous = segments[segments.count - 2]
+            segments[segments.count - 2] =
+                samples[previous.startIndex..<last.endIndex]
+            segments.removeLast()
+        }
         do {
-            return try await engine.voiceprint(enrollment: samples)
+            var sum: [Float]?
+            for segment in segments {
+                let part = try await engine.voiceprint(
+                    enrollment: Array(segment))
+                if sum == nil {
+                    sum = [Float](repeating: 0, count: part.count)
+                }
+                guard var total = sum, total.count == part.count
+                else { return nil }
+                for index in part.indices { total[index] += part[index] }
+                sum = total
+            }
+            guard var average = sum, !average.isEmpty else { return nil }
+            let norm = average.reduce(Float(0)) { $0 + $1 * $1 }
+                .squareRoot()
+            guard norm > 1e-6 else { return nil }
+            for index in average.indices { average[index] /= norm }
+            return average
         } catch {
             return nil
         }

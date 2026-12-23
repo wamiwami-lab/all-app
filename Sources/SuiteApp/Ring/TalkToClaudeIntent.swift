@@ -89,6 +89,30 @@ struct TalkToClaudeIntent: AppIntent {
 /// surfacing progress. The active recording plus the `audio`
 /// background mode keep the process alive once perform() returns.
 ///
+/// The AudioRecordingIntent + LiveActivityIntent conformance
+/// (added 2026-12-23) is what makes the background start itself
+/// possible. As a plain AppIntent this intent ran in a process
+/// the system treated as fully backgrounded, and the audio input
+/// unit never started there: on device the recorder's record()
+/// returned false on every retry and the engine input tap failed
+/// with 'what' (OSStatus 2003329396), while the identical start
+/// succeeded with the app in the foreground (failure trace ended
+/// in app=background). AudioRecordingIntent is the system intent
+/// protocol for exactly this — an intent that starts recording
+/// without bringing the app forward — and it carries the rule
+/// that a Live Activity must be running while the recording is:
+/// if no activity is up, the recording stops. RingAppState
+/// therefore starts the Live Activity BEFORE the recorder (and
+/// the request is synchronous, so the card exists before the
+/// session is reconfigured). LiveActivityIntent conformance is
+/// what lets an intent running in the background work with Live
+/// Activities at all.
+///
+/// The struct name and title are unchanged, so an existing
+/// Action Button / Shortcuts assignment to this intent keeps
+/// working; CURRENT_PROJECT_VERSION was bumped (2 -> 3) so
+/// shortcutsd re-reads the intent metadata.
+///
 /// No authenticationPolicy is set: the default does not require
 /// authentication, so the Action Button can fire this while the
 /// phone is locked. Before the first unlock after a reboot it
@@ -112,7 +136,7 @@ enum BackgroundTalkError: LocalizedError {
     }
 }
 
-struct BackgroundTalkIntent: AppIntent {
+struct BackgroundTalkIntent: AppIntent, AudioRecordingIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Museに話す（バックグラウンド）"
     static var description = IntentDescription(
         "アプリを開かずに録音を開始します。ロック画面のまま使えます。もう一度実行すると録音を止めて送信します。")

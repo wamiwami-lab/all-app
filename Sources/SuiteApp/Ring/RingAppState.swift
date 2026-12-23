@@ -297,12 +297,26 @@ final class RingAppState: ObservableObject {
         // recording path itself.
         player.stopAllEnginesNow()
         AudioSessionCoordinator.shared.stopMusicEngineSync()
+        // Start the Live Activity BEFORE the recorder, not after:
+        // for a background start (AudioRecordingIntent fired from
+        // the Lock Screen) the system only keeps the input unit
+        // running while a Live Activity is up, so the card has to
+        // exist before the session is reconfigured. The request is
+        // synchronous now (see ReplyLiveActivity.startRecording),
+        // so this ordering is exact, not racy.
+        ReplyLiveActivity.shared.startRecording()
         do {
             try input.startRecording()
             phase = .recording
-            ReplyLiveActivity.shared.startRecording()
         } catch {
-            AudioSessionCoordinator.shared.endRingTurn()
+            // The turn never started: take the card back down and
+            // abort the coordinator turn WITHOUT the music resume.
+            // Resuming here is what restarted music unrequested
+            // after every failed Lock Screen press (2026-12-23):
+            // the engine stop above had already silenced playback,
+            // and endRingTurn's resume then started it again.
+            ReplyLiveActivity.shared.endNow()
+            AudioSessionCoordinator.shared.abortRingTurn()
             phase = .error(error.localizedDescription)
         }
     }

@@ -97,7 +97,21 @@ struct TalkToClaudeIntent: AppIntent {
 ///
 /// Microphone permission cannot be prompted for from the
 /// background, so when it has never been granted inside the app
-/// the intent answers with a dialog instead of failing silently.
+/// the intent throws instead of failing silently; Shortcuts
+/// surfaces the error text. (A dialog return was tried first and
+/// does not type-check alongside a plain .result() in the same
+/// perform() — the two pin different Dialog types. CI 2026-12-23.)
+enum BackgroundTalkError: LocalizedError {
+    case microphonePermissionRequired
+
+    var errorDescription: String? {
+        switch self {
+        case .microphonePermissionRequired:
+            return "マイクの許可が必要です。一度アプリを開いて、リング画面で許可してください。"
+        }
+    }
+}
+
 struct BackgroundTalkIntent: AppIntent {
     static var title: LocalizedStringResource = "Museに話す（バックグラウンド）"
     static var description = IntentDescription(
@@ -105,14 +119,14 @@ struct BackgroundTalkIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        if AVAudioSession.sharedInstance().recordPermission != .granted {
+    func perform() async throws -> some IntentResult {
+        if AVAudioApplication.shared.recordPermission != .granted {
             // .undetermined cannot show its prompt from the
             // background and .denied never will; either way a false
             // here means "open the app once and grant it there".
             let granted = await MicrophoneInput.requestPermission()
             guard granted else {
-                return .result(dialog: "マイクの許可が必要です。一度アプリを開いて、リング画面で許可してください。")
+                throw BackgroundTalkError.microphonePermissionRequired
             }
         }
         RingAppState.shared.toggleBackgroundRecording()

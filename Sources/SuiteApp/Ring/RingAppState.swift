@@ -164,6 +164,25 @@ final class RingAppState: ObservableObject {
     private var pendingUserText: String?
     private var isPolling = false
 
+    /// Stage-3 streaming speech (2026-12-23): while a turn waits on
+    /// the bridge, the partial reply text already feeds the Irodori
+    /// pipeline, so complete sentences start playing before the reply
+    /// is finished. All of this state belongs to the pending turn;
+    /// finishTurn adopts the stream (and its playback token) when the
+    /// final text lands, and the error/stop paths tear it down.
+    private var streamTurnId: String?
+    private var streamToken: UUID?
+    private var streamContinuation: AsyncStream<String>.Continuation?
+    private var streamTask: Task<(spoken: Int, received: Int), Never>?
+    /// Last partial text accepted (partials only ever grow; each is a
+    /// prefix of the final reply).
+    private var streamAccumulated = ""
+    /// Sentences of the accumulated partial already handed to the
+    /// pipeline. All but the splitter's last segment are queued: a
+    /// segment is only closed by a sentence terminator with more
+    /// text behind it, so a queued sentence can no longer change.
+    private var streamQueued = 0
+
     init() {
         loadTurns()
         ring.onStateChange = { [weak self] state in
@@ -458,7 +477,14 @@ final class RingAppState: ObservableObject {
         while pendingTurnId == turnId {
             let outcome = await bridge.pollResult(
                 turnId: turnId,
-                deadline: min(Date().addingTimeInterval(120), overallDeadline)
+                deadline: min(Date().addingTimeInterval(120), overallDeadline),
+                onPartial: { [weak self] partial in
+                    // Stage 3: stream the partial reply into the
+                    // speech pipeline (MainActor state; hop back).
+                    Task { @MainActor [weak self] in
+                        self?.feedStreamPartial(partial, turnId: turnId)
+                    }
+                }
             )
             if Task.isCancelled {
                 // Suspended or cancelled mid-wait: stay in
@@ -476,6 +502,7 @@ final class RingAppState: ObservableObject {
             case .turnError:
                 pendingTurnId = nil
                 pendingUserText = nil
+                teardownStream()
                 player.stopKeepAlive()
                 AudioSessionCoordinator.shared.endRingTurn()
                 ReplyLiveActivity.shared.endNow()
@@ -488,6 +515,7 @@ final class RingAppState: ObservableObject {
                 guard Date() < overallDeadline else {
                     pendingTurnId = nil
                     pendingUserText = nil
+                    teardownStream()
                     player.stopKeepAlive()
                     AudioSessionCoordinator.shared.endRingTurn()
                     ReplyLiveActivity.shared.endNow()
@@ -507,10 +535,14 @@ final class RingAppState: ObservableObject {
     /// Play a finished response and record it in the history.
     ///
     /// Voice routes, in order: on-device Irodori synthesis (sentence by
-    /// sentence, chorus applied), bridge PCM from K70, iOS standard TTS.
+    /// sentence, chorus applied), then iOS standard TTS. (The K70
+    /// bridge-PCM route was removed on 2026-12-23 by user decision.)
     /// If on-device synthesis fails before anything was spoken, the whole
-    /// reply falls through to the next route; if it fails part-way, only
-    /// the unspoken remainder is read by the iOS voice.
+    /// reply falls through to the iOS voice; if it fails part-way, only
+    /// the unspoken remainder is read by the iOS voice. When the reply
+    /// was already streaming into the pipeline during the bridge wait
+    /// (stage 3), this adopts the stream's playback token instead of
+    /// starting a second playback.
     private func finishTurn(userText: String, response: BridgeResponse) {
         // Stage-0 measurement: the reply text is final at this point;
         // speak() logs how long it takes from here to the first sound.
@@ -518,8 +550,17 @@ final class RingAppState: ObservableObject {
         AudioSessionCoordinator.shared.ringTurnEnteredReplyPhase()
         currentReplyText = response.replyText
         phase = .playing
-        let token = UUID()
-        playbackToken = token
+        let streaming = streamTask != nil && streamTurnId == response.turnId
+        let token: UUID
+        if streaming, let existing = streamToken {
+            token = existing // playbackToken already holds it
+        } else {
+            // No live stream for this turn (mock, or streaming never
+            // started): drop any stale stream state and play classic.
+            if streamTask != nil { teardownStream() }
+            token = UUID()
+            playbackToken = token
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             // Surface the reply off-screen: prefer the turn's Live
@@ -567,131 +608,238 @@ final class RingAppState: ObservableObject {
         }
     }
 
+    /// Speak a finished reply. When the reply streamed into the
+    /// pipeline during the bridge wait (stage 3), the stream is
+    /// completed with the final text's remaining sentences; otherwise
+    /// the classic path feeds the whole reply at once. Either way the
+    /// fallback semantics are the classic ones: Irodori failure before
+    /// anything was spoken falls through to the iOS voice for the
+    /// whole reply, and a failure part-way leaves only the unspoken
+    /// remainder to the iOS voice.
     private func speak(_ response: BridgeResponse, token: UUID,
                        replyDeterminedAt: Date) async -> PlaybackKind {
-        if voice.available {
+        let streaming = streamTask != nil && streamTurnId == response.turnId
+        if voice.available || streaming {
             let sentences = IrodoriVoice.sentences(from: response.replyText)
-            var spoken = 0
-            if !sentences.isEmpty {
-                // Pipelined synthesis: a producer task synthesizes the
-                // next sentence (plus chorus) while the current one is
-                // still playing, so the inter-sentence gaps are no
-                // longer the raw synthesis latency of every sentence.
-                // Results arrive in sentence order. The fallback
-                // semantics are unchanged: a synthesis failure before
-                // anything was spoken falls through to the bridge/iOS
-                // routes, and a failure part-way leaves only the
-                // unspoken remainder to the iOS voice.
-                var streamContinuation: AsyncStream<
-                    (Int, Result<[Float], Error>)>.Continuation!
-                let stream = AsyncStream<(Int, Result<[Float], Error>)> {
-                    streamContinuation = $0
+            var spoken = -1 // -1: the pipeline never ran
+            if streaming, let task = streamTask {
+                // Queue the final text's sentences that the partials
+                // had not reached yet, then close the stream. The
+                // queued prefix is stable (see streamQueued), so the
+                // remainder is a plain suffix of the final split.
+                if sentences.count >= streamQueued,
+                   let continuation = streamContinuation {
+                    for sentence in sentences[streamQueued...] {
+                        continuation.yield(sentence)
+                    }
                 }
-                let continuation = streamContinuation!
-                let voice = self.voice
-                let producer = Task { @MainActor in
-                    for (index, sentence) in sentences.enumerated() {
-                        if Task.isCancelled { break }
-                        do {
-                            let synthStartedAt = Date()
-                            var samples = try await voice.synthesize(sentence)
-                            // Stage-0 measurement: sentence index,
-                            // character count, synthesis wall time and
-                            // the generated audio length (RTF derived
-                            // from the two). The SDK's own per-stage
-                            // breakdown is logged inside synthesize().
-                            let synthMS = Date().timeIntervalSince(synthStartedAt) * 1_000
-                            let audioSeconds = Double(samples.count) / 48_000
-                            let sentenceLine = String(
-                                format: "sentence_synth index=%d chars=%d "
-                                    + "synthesisMS=%.1f audioSeconds=%.3f rtf=%.3f",
-                                index, sentence.count, synthMS, audioSeconds,
-                                audioSeconds > 0 ? synthMS / 1_000 / audioSeconds : 0)
-                            Self.latencyLog.info("\(sentenceLine, privacy: .public)")
-                            if voice.chorusEffective {
-                                // Chorus is a per-sample loop; keep it
-                                // off the main thread (-Onone build).
-                                let chorusInput = samples
-                                samples = await Task.detached(
-                                    priority: .userInitiated) {
-                                    ChorusEffect.processed(
-                                        chorusInput, sampleRate: 48_000)
-                                }.value
-                            }
-                            continuation.yield((index, .success(samples)))
-                        } catch {
-                            continuation.yield((index, .failure(error)))
-                            break
+                streamContinuation?.finish()
+                streamContinuation = nil
+                let outcome = await task.value
+                spoken = outcome.spoken
+                streamTask = nil
+                streamTurnId = nil
+                streamToken = nil
+                streamAccumulated = ""
+                streamQueued = 0
+            } else if voice.available, !sentences.isEmpty {
+                var fixedContinuation: AsyncStream<String>.Continuation!
+                let fixedStream = AsyncStream<String> {
+                    fixedContinuation = $0
+                }
+                let continuation = fixedContinuation!
+                for sentence in sentences { continuation.yield(sentence) }
+                continuation.finish()
+                let outcome = await runSpeechPipeline(
+                    sentenceStream: fixedStream, token: token,
+                    referenceDate: replyDeterminedAt)
+                spoken = outcome.spoken
+            }
+            if spoken >= 0 {
+                if !sentences.isEmpty, spoken == sentences.count {
+                    return .irodori
+                }
+                if spoken > 0 {
+                    // Read only the unspoken remainder with the iOS
+                    // voice (when the final split still covers it).
+                    if spoken < sentences.count {
+                        let remainder = sentences[spoken...].joined()
+                        if playbackToken == token {
+                            await player.playTextAndWait(remainder)
                         }
                     }
-                    continuation.finish()
+                    return .irodori
                 }
-                var interrupted = false
-                for await (_, result) in stream {
-                    guard playbackToken == token else {
-                        producer.cancel()
-                        return .irodori
-                    }
-                    switch result {
-                    case .failure:
-                        interrupted = true
-                    case .success(let samples):
-                        if spoken == 0 {
-                            // Stage-0 measurement: reply text final
-                            // -> first sound (playback start of the
-                            // first sentence).
-                            let firstAudioMS = Date().timeIntervalSince(replyDeterminedAt) * 1_000
-                            let firstLine = String(
-                                format: "reply_to_first_audio ms=%.1f sentences=%d",
-                                firstAudioMS, sentences.count)
-                            Self.latencyLog.info("\(firstLine, privacy: .public)")
-                        }
-                        let played = await player.playFloatSamplesAndWait(
-                            samples, sampleRate: 48_000,
-                            rate: voice.playbackSpeed)
-                        if played {
-                            spoken += 1
-                        } else {
-                            // Interrupted (stop button) or playback
-                            // failure.
-                            producer.cancel()
-                            if playbackToken != token { return .irodori }
-                            interrupted = true
-                        }
-                    }
-                    if interrupted { break }
-                }
-                producer.cancel()
+                // Nothing spoken: fall through to the iOS voice.
             }
-            if spoken == sentences.count, !sentences.isEmpty {
-                return .irodori
-            }
-            if spoken > 0 {
-                let remainder = sentences[spoken...].joined()
-                if playbackToken == token {
-                    await player.playTextAndWait(remainder)
-                }
-                return .irodori
-            }
-            // Nothing spoken yet: fall through to bridge PCM / iOS TTS.
         }
         guard playbackToken == token else { return .iosTTS }
-        var response = response
-        if response.audioBase64 == nil, let turnId = response.turnId {
-            // The bridge no longer synthesizes the fallback audio up
-            // front (it held up the reply text). Fetch it on demand;
-            // give synthesis up to 30 s before dropping to iOS TTS.
-            if let audio = await bridge.fetchAudio(
-                turnId: turnId, deadline: Date().addingTimeInterval(30)) {
-                response = BridgeResponse(
-                    replyText: response.replyText,
-                    audioBase64: audio,
-                    isMock: response.isMock,
-                    turnId: turnId)
-            }
-            guard playbackToken == token else { return .iosTTS }
-        }
         return await player.playAndWait(response)
+    }
+
+    /// The Irodori sentence pipeline: a producer task synthesizes the
+    /// next sentence (plus chorus) while the current one is still
+    /// playing, so the inter-sentence gaps are no longer the raw
+    /// synthesis latency of every sentence. Sentences arrive over the
+    /// given stream (pre-filled for the classic path, live for stage-3
+    /// streaming). A synthesis failure stops the producer; playback
+    /// results arrive in sentence order. Returns how many sentences
+    /// were spoken and how many synthesis results were received.
+    private func runSpeechPipeline(
+        sentenceStream: AsyncStream<String>, token: UUID,
+        referenceDate: Date
+    ) async -> (spoken: Int, received: Int) {
+        var synthContinuation: AsyncStream<
+            (Int, Result<[Float], Error>)>.Continuation!
+        let synthStream = AsyncStream<(Int, Result<[Float], Error>)> {
+            synthContinuation = $0
+        }
+        let continuation = synthContinuation!
+        let voice = self.voice
+        let producer = Task { @MainActor in
+            var index = 0
+            for await sentence in sentenceStream {
+                if Task.isCancelled { break }
+                do {
+                    let synthStartedAt = Date()
+                    var samples = try await voice.synthesize(sentence)
+                    // Stage-0 measurement: sentence index, character
+                    // count, synthesis wall time and the generated
+                    // audio length (RTF derived from the two). The
+                    // SDK's own per-stage breakdown is logged inside
+                    // synthesize().
+                    let synthMS = Date().timeIntervalSince(synthStartedAt) * 1_000
+                    let audioSeconds = Double(samples.count) / 48_000
+                    let sentenceLine = String(
+                        format: "sentence_synth index=%d chars=%d "
+                            + "synthesisMS=%.1f audioSeconds=%.3f rtf=%.3f",
+                        index, sentence.count, synthMS, audioSeconds,
+                        audioSeconds > 0 ? synthMS / 1_000 / audioSeconds : 0)
+                    Self.latencyLog.info("\(sentenceLine, privacy: .public)")
+                    if voice.chorusEffective {
+                        // Chorus is a per-sample loop; keep it off the
+                        // main thread (-Onone build).
+                        let chorusInput = samples
+                        samples = await Task.detached(
+                            priority: .userInitiated) {
+                            ChorusEffect.processed(
+                                chorusInput, sampleRate: 48_000)
+                        }.value
+                    }
+                    continuation.yield((index, .success(samples)))
+                } catch {
+                    continuation.yield((index, .failure(error)))
+                    break
+                }
+                index += 1
+            }
+            continuation.finish()
+        }
+        var spoken = 0
+        var received = 0
+        var loggedFirstAudio = false
+        var interrupted = false
+        for await (_, result) in synthStream {
+            received += 1
+            guard playbackToken == token else {
+                producer.cancel()
+                return (spoken, received)
+            }
+            switch result {
+            case .failure:
+                interrupted = true
+            case .success(let samples):
+                if !loggedFirstAudio {
+                    loggedFirstAudio = true
+                    // Stage-0 measurement: reference point -> first
+                    // sound. The classic path passes the moment the
+                    // reply text became final; the streaming path
+                    // passes the moment its pipeline started (first
+                    // partial), so the two are not directly comparable.
+                    let firstAudioMS = Date().timeIntervalSince(referenceDate) * 1_000
+                    let firstLine = String(
+                        format: "reply_to_first_audio ms=%.1f sentences=%d",
+                        firstAudioMS, received)
+                    Self.latencyLog.info("\(firstLine, privacy: .public)")
+                }
+                let played = await player.playFloatSamplesAndWait(
+                    samples, sampleRate: 48_000,
+                    rate: voice.playbackSpeed)
+                if played {
+                    spoken += 1
+                } else {
+                    // Interrupted (stop button) or playback failure.
+                    producer.cancel()
+                    if playbackToken != token { return (spoken, received) }
+                    interrupted = true
+                }
+            }
+            if interrupted { break }
+        }
+        producer.cancel()
+        return (spoken, received)
+    }
+
+    // MARK: - Stage-3 reply streaming
+
+    /// Accept one partial reply text for the pending turn. Partials
+    /// only ever grow and each is a prefix of the final reply, so
+    /// anything that is not a strict extension of the last accepted
+    /// partial is stale (e.g. a replay after polling resumed) and is
+    /// ignored. Complete sentences are handed to the pipeline as soon
+    /// as they are final; the splitter's last segment stays queued
+    /// back because later text can still extend it.
+    private func feedStreamPartial(_ partial: String, turnId: String) {
+        guard pendingTurnId == turnId else { return }
+        guard partial.count > streamAccumulated.count,
+              partial.hasPrefix(streamAccumulated) else { return }
+        streamAccumulated = partial
+        if streamTask == nil {
+            guard voice.available else { return }
+            startStreamPipeline(turnId: turnId)
+        }
+        guard let continuation = streamContinuation else { return }
+        let sentences = IrodoriVoice.sentences(from: partial)
+        let ready = max(0, sentences.count - 1)
+        while streamQueued < ready {
+            continuation.yield(sentences[streamQueued])
+            streamQueued += 1
+        }
+    }
+
+    /// Start the speech pipeline for a turn that is still waiting on
+    /// the bridge. Playback gets its own token now (finishTurn adopts
+    /// it), so the stop paths abort streaming playback exactly like
+    /// classic playback.
+    private func startStreamPipeline(turnId: String) {
+        let token = UUID()
+        playbackToken = token
+        streamToken = token
+        streamTurnId = turnId
+        var streamContinuationBox: AsyncStream<String>.Continuation!
+        let stream = AsyncStream<String> { streamContinuationBox = $0 }
+        streamContinuation = streamContinuationBox!
+        let startedAt = Date()
+        streamTask = Task { @MainActor [weak self] in
+            guard let self else { return (spoken: 0, received: 0) }
+            return await self.runSpeechPipeline(
+                sentenceStream: stream, token: token,
+                referenceDate: startedAt)
+        }
+    }
+
+    /// Stop streaming speech without a finished reply (bridge error,
+    /// overall timeout, user reset). The pipeline notices the closed
+    /// stream and the cleared token and winds down on its own.
+    private func teardownStream() {
+        streamContinuation?.finish()
+        streamContinuation = nil
+        streamTask?.cancel()
+        streamTask = nil
+        streamTurnId = nil
+        streamToken = nil
+        streamAccumulated = ""
+        streamQueued = 0
     }
 
     /// Settings test: speak a sample sentence with the on-device voice.
@@ -708,6 +856,7 @@ final class RingAppState: ObservableObject {
     /// Dismiss an error banner / stop any ongoing playback.
     func resetToIdle() {
         playbackToken = nil
+        teardownStream()
         player.stop()
         player.stopKeepAlive()
         AudioSessionCoordinator.shared.endRingTurn()

@@ -24,6 +24,10 @@ protocol AudioInputSource: AnyObject {
 
 enum AudioInputError: LocalizedError {
     case startFailed
+    /// All fallback session configurations failed too; the payload
+    /// is a one-line session snapshot (see sessionDiagnostics) so the
+    /// failure banner itself shows what the session looked like.
+    case startFailedWithDetail(String)
     /// The session could not activate because audio could not be
     /// interrupted (AVAudioSessionErrorCodeCannotInterruptOthers,
     /// OSStatus '!int' = 560557684), even after a deactivate-reset
@@ -36,6 +40,8 @@ enum AudioInputError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .startFailed: return "録音を開始できませんでした。"
+        case .startFailedWithDetail(let detail):
+            return "録音を開始できませんでした。(\(detail))"
         case .cannotInterrupt:
             return "ほかのアプリが音声を使用しているため、録音を開始できませんでした。そのアプリを閉じてからもう一度試してください。"
         }
@@ -199,23 +205,74 @@ final class MicrophoneInput: AudioInputSource {
         if !rec.record() {
             Thread.sleep(forTimeInterval: 0.3)
             rec.prepareToRecord()
-            if !rec.record() {
-                // Last resort: drop the Bluetooth preference and fall
-                // back to the built-in mic for this recording. A
-                // recording on the phone mic beats no recording when
-                // the HFP route never settles.
-                guard selectedBluetooth, let builtIn = builtInInput else {
-                    throw AudioInputError.startFailed
-                }
+            if !rec.record(), selectedBluetooth, let builtIn = builtInInput {
+                // Drop the Bluetooth preference and fall back to the
+                // built-in mic for this recording. A recording on the
+                // phone mic beats no recording when the HFP route
+                // never settles.
                 try? session.setPreferredInput(builtIn)
                 waitForInputRoute(session, portType: .builtInMic, timeout: 1.0)
                 rec = try makeRecorder()
-                guard rec.record() else { throw AudioInputError.startFailed }
+                _ = rec.record()
             }
+        }
+        if !rec.isRecording {
+            // Diagnostic ladder (added 2026-12-23): on device, record()
+            // kept returning false with Bluetooth off, Side Search
+            // killed and music stopped — activation succeeds, the
+            // recorder simply refuses, and nothing else in the app
+            // uses the microphone. Climb down the session
+            // configurations that could be blocking the recorder;
+            // whichever rung starts identifies the blocker. If none
+            // starts, the thrown error carries a session snapshot so
+            // the next screenshot shows the exact state.
+            //
+            // Rung B: same category, plain .default mode (drops the
+            // .voiceChat voice-processing unit).
+            try? session.setCategory(
+                .playAndRecord, mode: .default,
+                options: [.allowBluetooth, .defaultToSpeaker])
+            try? session.setActive(true, options: [])
+            if let builtIn = builtInInput {
+                try? session.setPreferredInput(builtIn)
+            }
+            rec = try makeRecorder()
+            _ = rec.record()
+        }
+        if !rec.isRecording {
+            // Rung C: record-only category.
+            try? session.setCategory(.record, mode: .default)
+            try? session.setActive(true, options: [])
+            rec = try makeRecorder()
+            _ = rec.record()
+        }
+        guard rec.isRecording else {
+            throw AudioInputError.startFailedWithDetail(
+                sessionDiagnostics(session))
         }
         recorder = rec
         currentURL = url
         startSilenceMonitor()
+    }
+
+    /// One-line snapshot of the audio session for the failure banner:
+    /// which inputs the current route has, which inputs exist at all,
+    /// and the record-permission state.
+    private func sessionDiagnostics(_ session: AVAudioSession) -> String {
+        let routeInputs = session.currentRoute.inputs
+            .map { $0.portType.rawValue }.joined(separator: ",")
+        let available = (session.availableInputs ?? [])
+            .map { $0.portType.rawValue }.joined(separator: ",")
+        let permission: String
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: permission = "granted"
+        case .denied: permission = "denied"
+        case .undetermined: permission = "undetermined"
+        @unknown default: permission = "unknown"
+        }
+        return "route=[\(routeInputs)] available=[\(available)] "
+            + "inputAvailable=\(session.isInputAvailable) "
+            + "permission=\(permission)"
     }
 
     @discardableResult

@@ -31,6 +31,19 @@ final class ReplyLiveActivity {
 
     /// A turn started recording: clear any leftover activity from a
     /// previous turn and start a fresh one in the recording phase.
+    ///
+    /// The request is made synchronously (Activity.request is a
+    /// synchronous API), NOT wrapped in a Task: the background
+    /// recording intent (AudioRecordingIntent) only keeps the
+    /// microphone running while a Live Activity is up, and the
+    /// caller starts this activity immediately before starting the
+    /// recorder, so the card must already exist when this returns
+    /// — a still-in-flight request would leave the recorder
+    /// starting with no activity behind it (background start
+    /// failure, 2026-12-23). `startTask` stays nil on this path;
+    /// the phase-update methods tolerate that (they only await it
+    /// to order themselves after a pending start, and with the
+    /// synchronous request `activity` is already set by then).
     func startRecording() {
         endLeftovers()
         generation += 1
@@ -38,14 +51,11 @@ final class ReplyLiveActivity {
         lastState = .init(phase: .recording, replyText: "")
         let attributes = ReplyActivityAttributes()
         let content = ActivityContent(state: lastState, staleDate: nil)
-        startTask = Task { [weak self] in
-            do {
-                let started = try Activity.request(
-                    attributes: attributes, content: content, pushType: nil)
-                self?.activity = started
-            } catch {
-                self?.activity = nil
-            }
+        do {
+            activity = try Activity.request(
+                attributes: attributes, content: content, pushType: nil)
+        } catch {
+            activity = nil
         }
     }
 

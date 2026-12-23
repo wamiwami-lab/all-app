@@ -35,6 +35,12 @@ final class AudioSessionCoordinator: @unchecked Sendable {
     /// Music was playing when the current ring turn began and should be
     /// resumed when the turn ends.
     private var musicWasPlayingBeforeTurn = false
+    /// Bumped whenever a ring turn begins, ends or aborts. The pause
+    /// below is fired into a Task (the handler is async), so without
+    /// a generation check a pause queued by a turn that is already
+    /// over could land late — pausing music with no matching resume,
+    /// or pausing during the NEXT turn.
+    private var turnGeneration = 0
 
     var owner: Owner {
         lock.lock(); defer { lock.unlock() }
@@ -93,11 +99,19 @@ final class AudioSessionCoordinator: @unchecked Sendable {
         _owner = .ringRecording
         musicWasPlayingBeforeTurn = _musicIsPlaying
         let shouldPause = _musicIsPlaying
+        turnGeneration += 1
+        let generation = turnGeneration
         lock.unlock()
         guard shouldPause, let pause = pauseMusicHandler else { return }
         Task { @MainActor in
+            guard self.isTurnCurrent(generation) else { return }
             _ = await pause()
         }
+    }
+
+    private func isTurnCurrent(_ generation: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return turnGeneration == generation
     }
 
     /// Called while waiting for the bridge reply / playing it back.
@@ -113,6 +127,7 @@ final class AudioSessionCoordinator: @unchecked Sendable {
     /// reset). Resumes music if this turn had paused it.
     func endRingTurn() {
         lock.lock()
+        turnGeneration += 1
         let shouldResume = musicWasPlayingBeforeTurn
         musicWasPlayingBeforeTurn = false
         _owner = _musicIsPlaying ? .music : .idle
@@ -121,6 +136,26 @@ final class AudioSessionCoordinator: @unchecked Sendable {
         Task { @MainActor in
             await resume()
         }
+    }
+
+    /// End a ring turn whose recording never started (the recorder
+    /// threw). The turn never took the session, so there is nothing
+    /// to resume — and a pause still queued for it must not land
+    /// either, hence the generation bump and NO resume handler.
+    /// Firing the normal resume here restarted music the user never
+    /// asked to restart after every failed Lock Screen start
+    /// (2026-12-23): the synchronous engine stop had already
+    /// silenced playback, then endRingTurn's "resume" started it
+    /// again (and in direct mode flipped isPlaying to true with
+    /// nothing scheduled). Trade-off, accepted: music that was
+    /// playing stays stopped after a failed start; it can be
+    /// resumed from the music UI or Control Center.
+    func abortRingTurn() {
+        lock.lock()
+        turnGeneration += 1
+        musicWasPlayingBeforeTurn = false
+        _owner = _musicIsPlaying ? .music : .idle
+        lock.unlock()
     }
 
     /// ReplyPlayer's silent keep-alive loop must not reconfigure the

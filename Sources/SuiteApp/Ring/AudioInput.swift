@@ -322,3 +322,4 @@ final class MicrophoneInput: AudioInputSource {
 }
 
 // CI re-run trigger (2026-12-23): previous run failed to acquire a hosted runner; no behavior change.
+// CI re-run trigger #2 (2026-12-23): run 51289380458 also failed to acquire a hosted runner; retrying.

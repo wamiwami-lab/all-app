@@ -121,7 +121,10 @@ targets:
         # so far shipped "1", so overwrite installs never re-indexed
         # and "Museに話す" stayed invisible in Shortcuts. Bump this
         # whenever intents/shortcuts change.
-        CURRENT_PROJECT_VERSION: "2"
+        # Bumped 2 -> 3 on 2026-12-23: BackgroundTalkIntent gained
+        # AudioRecordingIntent / LiveActivityIntent conformance
+        # (background recording fix), so the catalog must re-index.
+        CURRENT_PROJECT_VERSION: "3"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Manual
@@ -258,7 +261,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yachiyo.suiteapp.widgets
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "2"
+        CURRENT_PROJECT_VERSION: "3"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Manual

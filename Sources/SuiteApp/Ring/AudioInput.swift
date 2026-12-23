@@ -154,6 +154,12 @@ final class MicrophoneInput: AudioInputSource {
 
     func startRecording() throws {
         let session = AVAudioSession.sharedInstance()
+        // Start from a clean slate: deactivate first, so a half-active
+        // session state left by a previous turn (or another in-process
+        // client) cannot poison the activation below. RingAppState
+        // stops the in-process audio engines before this call for the
+        // same reason (2026-12-23 record() start-failure regression).
+        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         try activateSession(session)
         // Input priority (user decision 2026-12-23): an earphone mic
         // (Bluetooth HFP) wins when connected — the earphones sit close
@@ -272,7 +278,9 @@ final class MicrophoneInput: AudioInputSource {
         }
         return "route=[\(routeInputs)] available=[\(available)] "
             + "inputAvailable=\(session.isInputAvailable) "
-            + "permission=\(permission)"
+            + "permission=\(permission) "
+            + "category=\(session.category.rawValue) "
+            + "mode=\(session.mode.rawValue)"
     }
 
     @discardableResult

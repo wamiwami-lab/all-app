@@ -1,5 +1,6 @@
 import Foundation
 import IrodoriTTSV5
+import os
 import UIKit
 
 /// On-device JARVIS voice via Irodori TTS v5 (Core ML, INT8).
@@ -54,6 +55,13 @@ final class IrodoriVoice: ObservableObject {
     @Published private(set) var pddInstalled: [IrodoriV5Sampler: Bool] = [:]
     @Published private(set) var pddDownloading: IrodoriV5Sampler?
     @Published private(set) var pddFraction: Double?
+
+    /// Stage-0 latency measurements (2026-12-23): per-sentence
+    /// synthesis metrics are logged here (and in RingAppState under
+    /// the same category) so a later pass can aggregate them from the
+    /// unified log. Logging only; it never alters the playback flow.
+    private static let latencyLog = Logger(
+        subsystem: "suiteapp.ring", category: "latency")
 
     private let store: IrodoriV5ModelStore
     private var engine: IrodoriV5Engine?
@@ -366,6 +374,25 @@ final class IrodoriVoice: ObservableObject {
         guard !result.samples.isEmpty else {
             throw IrodoriV5Error.input("合成結果が空でした。")
         }
+        // Stage-0 measurement: surface the SDK's per-stage breakdown
+        // instead of discarding it. rtf is synthesis time over the
+        // generated audio length (the SDK also exposes it as
+        // metrics.rtf; logged explicitly so one log line aggregates
+        // without a calculator).
+        let metrics = result.metrics
+        let latencyLine = String(
+            format: "irodori_synth chars=%d synthesisMS=%.1f audioSeconds=%.3f "
+                + "rtf=%.3f loadMS=%.1f referenceMS=%.1f textMS=%.1f "
+                + "styleMS=%.1f durationMS=%.1f ditMS=%.1f decoderMS=%.1f "
+                + "ditComputeUnits=%@ segments=%d latentFrames=%d "
+                + "longestTextTokens=%d",
+            sentence.count, metrics.synthesisMS, metrics.audioSeconds,
+            metrics.rtf, metrics.loadMS, metrics.referenceMS,
+            metrics.textMS, metrics.styleMS, metrics.durationMS,
+            metrics.ditMS, metrics.decoderMS,
+            metrics.ditComputeUnits ?? "unknown", metrics.segments,
+            metrics.latentFrames, metrics.longestTextTokens)
+        Self.latencyLog.info("\(latencyLine, privacy: .public)")
         return result.samples
     }
 

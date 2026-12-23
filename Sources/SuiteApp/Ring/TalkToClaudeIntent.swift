@@ -105,7 +105,7 @@ struct BackgroundTalkIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     @MainActor
-    func perform() async throws -> some IntentResult {
+    func perform() async throws -> some IntentResult & ProvidesDialog {
         if AVAudioSession.sharedInstance().recordPermission != .granted {
             // .undetermined cannot show its prompt from the
             // background and .denied never will; either way a false

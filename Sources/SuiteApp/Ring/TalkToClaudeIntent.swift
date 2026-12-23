@@ -1,4 +1,5 @@
 import AppIntents
+import AVFoundation
 import SwiftUI
 
 /// In-process hand-off between the "Museに話す" App Intent and
@@ -69,6 +70,56 @@ struct TalkToClaudeIntent: AppIntent {
     }
 }
 
+/// "Museに話す（バックグラウンド）" — the Lock Screen route
+/// (added 2026-12-23, user-approved design).
+///
+/// Unlike TalkToClaudeIntent this does NOT open the app
+/// (openAppWhenRun = false). The foreground intent and the
+/// suiteapp://talk URL both bring the app forward, which on the
+/// Lock Screen forces an unlock first — the user hit exactly that
+/// on device. This intent instead runs inside the app process in
+/// the background and toggles the very same pipeline through
+/// RingAppState.shared: a background launch creates no scene, so
+/// the shared instance is what guarantees the intent and the UI
+/// drive ONE state object, never two.
+///
+/// After the toggle, the turn rides the existing flow unchanged:
+/// silence auto-stop (2 s) -> transcription -> bridge -> reply
+/// playback, with the Live Activity (or the fallback notification)
+/// surfacing progress. The active recording plus the `audio`
+/// background mode keep the process alive once perform() returns.
+///
+/// No authenticationPolicy is set: the default does not require
+/// authentication, so the Action Button can fire this while the
+/// phone is locked. Before the first unlock after a reboot it
+/// cannot run — the app's data is still sealed by data protection.
+/// That is an iOS rule and was accepted in the design.
+///
+/// Microphone permission cannot be prompted for from the
+/// background, so when it has never been granted inside the app
+/// the intent answers with a dialog instead of failing silently.
+struct BackgroundTalkIntent: AppIntent {
+    static var title: LocalizedStringResource = "Museに話す（バックグラウンド）"
+    static var description = IntentDescription(
+        "アプリを開かずに録音を開始します。ロック画面のまま使えます。もう一度実行すると録音を止めて送信します。")
+    static var openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        if AVAudioSession.sharedInstance().recordPermission != .granted {
+            // .undetermined cannot show its prompt from the
+            // background and .denied never will; either way a false
+            // here means "open the app once and grant it there".
+            let granted = await MicrophoneInput.requestPermission()
+            guard granted else {
+                return .result(dialog: "マイクの許可が必要です。一度アプリを開いて、リング画面で許可してください。")
+            }
+        }
+        RingAppState.shared.toggleBackgroundRecording()
+        return .result()
+    }
+}
+
 struct TalkShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -79,6 +130,15 @@ struct TalkShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Museに話す",
             systemImageName: "mic.fill"
+        )
+        AppShortcut(
+            intent: BackgroundTalkIntent(),
+            phrases: [
+                "\(.applicationName)で画面を開かずMuseに話す",
+                "\(.applicationName)のバックグラウンドでMuseに話す",
+            ],
+            shortTitle: "Museに話す（バックグラウンド）",
+            systemImageName: "mic.badge.plus"
         )
     }
 }

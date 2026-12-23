@@ -11,7 +11,12 @@ import SwiftUI
 @main
 struct SuiteApp: App {
     @StateObject private var musicState = MusicAppState()
-    @StateObject private var ringState = RingAppState()
+    // The shared instance, not a fresh one: the background App
+    // Intent (BackgroundTalkIntent) drives RingAppState.shared
+    // without any scene existing, and the UI must observe that
+    // same pipeline — including a turn still in flight from a
+    // Lock Screen start when the app is opened afterwards.
+    @StateObject private var ringState = RingAppState.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {

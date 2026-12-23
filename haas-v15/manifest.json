@@ -1,0 +1,91 @@
+{
+ "files": {
+  "config.json": {
+   "bytes": 916,
+   "sha256": "22737bb36eca13f11ef4b123a3c15fe663ce24e397ae503cb0600ccbc7044013"
+  },
+  "decoder.bin": {
+   "bytes": 25019004,
+   "sha256": "204b6001f3b2e7b7bd0e1092f74b2ce65eac72ba6fb7016ea93a9c59aa74a02a"
+  },
+  "encoder.mlmodelc/analytics/coremldata.bin": {
+   "bytes": 243,
+   "sha256": "40cec0d08941499b533d425c1b95c259441a05c214ca8c4007f2da8a1a27a561"
+  },
+  "encoder.mlmodelc/coremldata.bin": {
+   "bytes": 1531,
+   "sha256": "62a1ea2a256bfd50cb09ed17c861868df50068351cc0409aaaa51da0d1c4e284"
+  },
+  "encoder.mlmodelc/model.mil": {
+   "bytes": 5970998,
+   "sha256": "e710e85ad46055ff7b8ee99f772b4f8d2d1c0492312d72cef3f3934a050cc562"
+  },
+  "encoder.mlmodelc/weights/weight.bin": {
+   "bytes": 635690510,
+   "parts": [
+    "parts/encoder.mlmodelc-weights-weight.bin.part00",
+    "parts/encoder.mlmodelc-weights-weight.bin.part01",
+    "parts/encoder.mlmodelc-weights-weight.bin.part02",
+    "parts/encoder.mlmodelc-weights-weight.bin.part03",
+    "parts/encoder.mlmodelc-weights-weight.bin.part04",
+    "parts/encoder.mlmodelc-weights-weight.bin.part05",
+    "parts/encoder.mlmodelc-weights-weight.bin.part06",
+    "parts/encoder.mlmodelc-weights-weight.bin.part07",
+    "parts/encoder.mlmodelc-weights-weight.bin.part08",
+    "parts/encoder.mlmodelc-weights-weight.bin.part09",
+    "parts/encoder.mlmodelc-weights-weight.bin.part10",
+    "parts/encoder.mlmodelc-weights-weight.bin.part11",
+    "parts/encoder.mlmodelc-weights-weight.bin.part12",
+    "parts/encoder.mlmodelc-weights-weight.bin.part13",
+    "parts/encoder.mlmodelc-weights-weight.bin.part14",
+    "parts/encoder.mlmodelc-weights-weight.bin.part15",
+    "parts/encoder.mlmodelc-weights-weight.bin.part16",
+    "parts/encoder.mlmodelc-weights-weight.bin.part17",
+    "parts/encoder.mlmodelc-weights-weight.bin.part18",
+    "parts/encoder.mlmodelc-weights-weight.bin.part19",
+    "parts/encoder.mlmodelc-weights-weight.bin.part20"
+   ],
+   "sha256": "5d1ad3acd2c234264fc1f97cf4a0362842610497478b4ee4e7ce8ab6262a7f9c"
+  },
+  "mel_filterbank.f32": {
+   "bytes": 131584,
+   "sha256": "eb5cf9eb93b8038062ebc849b14ec85098abe1c915bc22262be8ad336bcf563a"
+  },
+  "mel_window.f32": {
+   "bytes": 1600,
+   "sha256": "6a66c2c694505b41b8987c4885a618e1a32612b43a4935a208a3c9c956b22d02"
+  },
+  "speaker.mlmodelc/analytics/coremldata.bin": {
+   "bytes": 243,
+   "sha256": "bfc1262fe1bf17d062153fe5e1475ff2f4b1c3bfc98380dc1317409124698310"
+  },
+  "speaker.mlmodelc/coremldata.bin": {
+   "bytes": 394,
+   "sha256": "87d51e87a5658268d9ac83bdcc55273976030511efe4563705485c512fd77a59"
+  },
+  "speaker.mlmodelc/model.mil": {
+   "bytes": 470794,
+   "sha256": "e4de0769e4bdf320c74468044f3dddcd9d57f81fe6665d15abc8b035b5efb258"
+  },
+  "speaker.mlmodelc/weights/weight.bin": {
+   "bytes": 50800064,
+   "parts": [
+    "parts/speaker.mlmodelc-weights-weight.bin.part00",
+    "parts/speaker.mlmodelc-weights-weight.bin.part01"
+   ],
+   "sha256": "13a78a7d6f35498948a22c42b857093723566f12e0dbc90566a7abb5ec9c2fe8"
+  },
+  "tokenizer.json": {
+   "bytes": 405686,
+   "sha256": "84b89b105a1fad5df41331da14326f3edb80ecb9970a9bda5f1892b5c278a832"
+  },
+  "vocab.json": {
+   "bytes": 23661,
+   "sha256": "156c91933e9297a962ace483cf6a82af744e973c68ed6087b9b283ea0ed5c0d0"
+  }
+ },
+ "format": 1,
+ "model": "Haas-ja-v1.5",
+ "precision": "int8",
+ "totalBytes": 718517228
+}

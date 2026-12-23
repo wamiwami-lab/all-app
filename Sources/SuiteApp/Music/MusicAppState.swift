@@ -130,6 +130,9 @@ final class MusicAppState: ObservableObject {
         coordinator.resumeMusicHandler = { [weak self] in
             await self?.resumeAfterRingTurn()
         }
+        coordinator.stopMusicEngineHandler = { [weak self] in
+            self?.direct.stopEngine()
+        }
         Publishers.CombineLatest(direct.$isPlaying, $queue)
             .sink { [weak self] _, _ in
                 guard let self else { return }

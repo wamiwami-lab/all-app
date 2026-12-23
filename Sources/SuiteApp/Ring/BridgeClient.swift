@@ -3,16 +3,16 @@ import Foundation
 /// One completed exchange with the bridge (real or mock).
 struct BridgeResponse {
     let replyText: String
-    /// Raw PCM audio of the reply (24 kHz / 16-bit / mono), base64-encoded,
-    /// when the bridge synthesized it with the JARVIS TTS route.
+    /// Raw PCM audio of the reply (24 kHz / 16-bit / mono), base64-encoded.
+    /// Always nil in practice since 2026-12-23: the K70 JARVIS-audio
+    /// fallback route was removed by user decision (stage 3 of the
+    /// latency work), and the bridge's /result never embedded audio
+    /// anyway. The field stays so ReplyPlayer's PCM branch and the
+    /// persisted history format keep their shape.
     let audioBase64: String?
     /// True when this is the built-in mock (bridge unreachable / not built).
     let isMock: Bool
-    /// Bridge turn id, when this response came from a real turn. Used to
-    /// fetch the fallback K70 audio on demand (GET /audio/<turnId>): the
-    /// bridge now returns the reply text as soon as it exists and only
-    /// synthesizes the JARVIS audio when asked, so the text no longer
-    /// waits on TTS (2026-12-20 speed fix).
+    /// Bridge turn id, when this response came from a real turn.
     let turnId: String?
 }
 
@@ -46,17 +46,20 @@ enum PollOutcome {
 ///     【声:ヤチヨ】) to the text it forwards to Muse, so the reply
 ///     personality follows the selected voice. Omitting "persona"
 ///     (old builds) forwards the text unmarked.
-///   GET  {baseURL}/result/<turnId>?wait=25
-///     -> { "status": "pending" }
+///   GET  {baseURL}/result/<turnId>?wait=25&since=N
+///     -> { "status": "pending", "partialText": "..." }
 ///      | { "status": "done",  "replyText": "...", "audioStatus": "none" }
 ///      | { "status": "error", "error": "..." }
 ///     The wait query asks the bridge to hold the request open for up
 ///     to 25 s and return as soon as the turn leaves "pending" (long
 ///     poll, stage 1 of the 2026-12-23 latency work); a turn still
-///     pending after the wait returns "pending" as before.
-///   GET  {baseURL}/audio/<turnId>
-///     -> { "status": "pending" } | { "status": "ready", "audioBase64": "..." }
-///      | { "status": "error" }   (fallback JARVIS audio, on demand only)
+///     pending after the wait returns "pending" as before. Since
+///     stage 2/3 the bridge follows the reply on the gadget service's
+///     event stream, so a pending result also carries "partialText"
+///     (the reply accumulated so far), and the wait additionally
+///     returns as soon as the partial grows past the "since"
+///     character count — the caller can start speaking complete
+///     sentences while Muse is still generating.
 ///
 /// Results are kept server-side for 15 minutes, so polling can pause while
 /// the app is backgrounded and resume on return. The mock fallback is used
@@ -105,6 +108,7 @@ final class BridgeClient: @unchecked Sendable {
     private struct ResultResponse: Decodable {
         let status: String
         let replyText: String?
+        let partialText: String?
         let audioBase64: String?
         let error: String?
     }
@@ -151,11 +155,22 @@ final class BridgeClient: @unchecked Sendable {
     /// of time" (.timedOut): the caller may re-enter with the same
     /// turnId to keep waiting, and must not treat a timeout as a
     /// failed turn.
-    func pollResult(turnId: String, deadline: Date) async -> PollOutcome {
+    ///
+    /// Stage 3: `onPartial` is invoked with the reply text accumulated
+    /// so far whenever a pending result carries a longer partialText
+    /// than the previous one. The bridge counts characters in Unicode
+    /// code points for its "since" wakeup; for the Japanese replies
+    /// this carries, that matches String.count except for exotic
+    /// grapheme clusters, and a mismatch only shifts a wakeup — the
+    /// string comparison here is what actually dedups.
+    func pollResult(turnId: String, deadline: Date,
+                    onPartial: (@Sendable (String) -> Void)? = nil
+    ) async -> PollOutcome {
         guard let base = configuredURL else { return .timedOut }
         guard var components = URLComponents(
             url: base.appendingPathComponent("result").appendingPathComponent(turnId),
             resolvingAgainstBaseURL: false) else { return .timedOut }
+        var lastPartial = ""
         while Date() < deadline {
             // Cap the hold at the remaining chunk time so a single
             // long poll does not overshoot the caller's deadline by
@@ -163,7 +178,8 @@ final class BridgeClient: @unchecked Sendable {
             let remaining = deadline.timeIntervalSinceNow
             let waitSeconds = min(25.0, max(0.0, remaining))
             components.queryItems = [
-                URLQueryItem(name: "wait", value: String(format: "%.0f", waitSeconds))
+                URLQueryItem(name: "wait", value: String(format: "%.0f", waitSeconds)),
+                URLQueryItem(name: "since", value: String(lastPartial.count))
             ]
             guard let url = components.url else { return .timedOut }
             do {
@@ -187,7 +203,14 @@ final class BridgeClient: @unchecked Sendable {
                     case "error":
                         return .turnError
                     default:
-                        break // pending: the wait elapsed; long-poll again
+                        // Pending: surface a grown partial reply, then
+                        // long-poll again (the wait may have returned
+                        // early precisely because the partial grew).
+                        if let partial = decoded.partialText,
+                           !partial.isEmpty, partial != lastPartial {
+                            lastPartial = partial
+                            onPartial?(partial)
+                        }
                     }
                 }
             } catch {
@@ -204,44 +227,6 @@ final class BridgeClient: @unchecked Sendable {
             if Task.isCancelled { return .cancelled }
         }
         return .timedOut
-    }
-
-    private struct AudioResponse: Decodable {
-        let status: String
-        let audioBase64: String?
-    }
-
-    /// Fetch the fallback K70 (JARVIS) audio for a finished turn. The
-    /// bridge synthesizes it on demand: the first call starts synthesis
-    /// and reports "pending", later calls return "ready" with the PCM.
-    /// Polls at 1 s until ready, error, or the deadline. Returns nil on
-    /// error/timeout; the caller then falls back to iOS standard TTS.
-    func fetchAudio(turnId: String, deadline: Date) async -> String? {
-        guard let base = configuredURL else { return nil }
-        let url = base.appendingPathComponent("audio").appendingPathComponent(turnId)
-        while Date() < deadline {
-            do {
-                var request = URLRequest(url: url)
-                request.timeoutInterval = 15
-                let (data, response) = try await URLSession.shared.data(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                    let decoded = try JSONDecoder().decode(AudioResponse.self, from: data)
-                    switch decoded.status {
-                    case "ready":
-                        return decoded.audioBase64
-                    case "error":
-                        return nil
-                    default:
-                        break // pending: keep polling
-                    }
-                }
-            } catch {
-                // Transient: keep polling until the deadline.
-            }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            if Task.isCancelled { return nil }
-        }
-        return nil
     }
 
     private struct STTResponse: Decodable {

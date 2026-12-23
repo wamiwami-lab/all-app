@@ -263,6 +263,21 @@ final class RingAppState: ObservableObject {
     func beginRecording() {
         guard phase == .idle, !recordingFromRing else { return }
         AudioSessionCoordinator.shared.beginRingTurn()
+        // Stop every in-process audio engine before the recorder
+        // configures the session (regression 2026-12-23: record()
+        // returned false in every session category — .voiceChat,
+        // .default, .record — while the failure snapshot showed a
+        // healthy route, available input and granted permission).
+        // A running AVAudioEngine keeps its audio I/O unit alive
+        // across session category changes, and the recorder's own
+        // unit then cannot start. The holders in this process are
+        // the music player (its pause/stop only stops the player
+        // node; the engine keeps running, and the coordinator's
+        // pause is async) and this player's keep-alive / reply
+        // engines. Stop them all here, synchronously, on the
+        // recording path itself.
+        player.stopAllEnginesNow()
+        AudioSessionCoordinator.shared.stopMusicEngineSync()
         do {
             try input.startRecording()
             phase = .recording

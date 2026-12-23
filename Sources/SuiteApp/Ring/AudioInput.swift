@@ -141,7 +141,7 @@ final class MicrophoneInput: AudioInputSource {
     /// exists makes record() return false.
     private func waitForInputRoute(
         _ session: AVAudioSession,
-        portType: AVAudioSession.PortType,
+        portType: AVAudioSession.Port,
         timeout: TimeInterval
     ) {
         let deadline = Date().addingTimeInterval(timeout)

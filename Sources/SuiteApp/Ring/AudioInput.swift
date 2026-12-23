@@ -73,13 +73,31 @@ final class MicrophoneInput: AudioInputSource {
 
     private var recorder: AVAudioRecorder?
     private var currentURL: URL?
+    /// Round-3 engine recording state (see attemptEngineRecording):
+    /// while `isEngineRecording` is true the live capture is the
+    /// AVAudioEngine input tap, not the AVAudioRecorder.
+    private var tapEngine: AVAudioEngine?
+    private var tapFile: AVAudioFile?
+    private var tapConverter: AVAudioConverter?
+    private var isEngineRecording = false
+    private let engineWriteQueue =
+        DispatchQueue(label: "suiteapp.ring.engine-writer")
+    /// Tap statistics, written on the render thread and read from
+    /// the main thread (start-wait poll, silence monitor); lock-guarded.
+    private let tapLock = NSLock()
+    private var tapBufferCount = 0
+    private var tapLevelDB: Float = -120
+    private var tapPeakDB: Float = -120
     private var silenceTimer: Timer?
     private var lastAudibleDate = Date()
     private var autoStopFired = false
     private let recordLog = Logger(subsystem: "suiteapp.ring",
                                    category: "recording")
 
-    var isRecording: Bool { recorder?.isRecording ?? false }
+    var isRecording: Bool {
+        if isEngineRecording { return true }
+        return recorder?.isRecording ?? false
+    }
 
     static func requestPermission() async -> Bool {
         await withCheckedContinuation { continuation in
@@ -258,6 +276,173 @@ final class MicrophoneInput: AudioInputSource {
         return started ? rec : nil
     }
 
+    // MARK: - Engine input-tap recording (round 3)
+
+    private func tapStatsSnapshot() -> (buffers: Int, levelDB: Float, peakDB: Float) {
+        tapLock.lock()
+        defer { tapLock.unlock() }
+        return (tapBufferCount, tapLevelDB, tapPeakDB)
+    }
+
+    private func resetTapStats() {
+        tapLock.lock()
+        tapBufferCount = 0
+        tapLevelDB = -120
+        tapPeakDB = -120
+        tapLock.unlock()
+    }
+
+    /// Round-3 separation rung (2026-12-23): capture through
+    /// AVAudioEngine's input tap instead of AVAudioRecorder.
+    ///
+    /// Why: the round-2 trace showed prepareToRecord() succeeding on
+    /// every rung (A–G, every category/mode/settings combination)
+    /// while record() alone returned false — and the same failure on
+    /// the first attempt after a device reboot, in a process where
+    /// no audio engine had ever started, while Voice Memos recorded
+    /// fine. AVAudioRecorder is a thin wrapper over an input
+    /// AudioQueue; the engine's I/O unit is a different path into the
+    /// same hardware. If buffers arrive here, the input path itself
+    /// is alive and only the recorder is blocked, so this rung is
+    /// promoted to the primary recording path (the recorder ladder
+    /// below stays as the fallback). If the engine also starves, the
+    /// block sits below both APIs, inside this process's audio
+    /// session, and the H trace (hardware format, start result,
+    /// buffer count, peak level) says so in one screenshot.
+    ///
+    /// The output file matches the recorder's exactly (16 kHz mono
+    /// LPCM WAV), so transcription downstream cannot tell the two
+    /// paths apart. Level metering for the silence auto-stop is
+    /// computed from the converted buffers in the tap.
+    /// Returns the file URL on success, nil on failure; either way
+    /// the step results land in `trace` as the "H:" entry.
+    private func attemptEngineRecording(trace: inout [String]) -> URL? {
+        let url = freshURL("wav")
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let hwFormat = input.outputFormat(forBus: 0)
+        var steps: [String] =
+            ["fmt=\(Int(hwFormat.sampleRate))/\(hwFormat.channelCount)"]
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+            steps.append("fmtInvalid")
+            trace.append("H:" + steps.joined(separator: " "))
+            return nil
+        }
+        let file: AVAudioFile
+        let converter: AVAudioConverter
+        do {
+            file = try AVAudioFile(forWriting: url, settings: lpcmSettings)
+            guard let conv = AVAudioConverter(
+                from: hwFormat, to: file.processingFormat) else {
+                steps.append("conv=nil")
+                trace.append("H:" + steps.joined(separator: " "))
+                return nil
+            }
+            converter = conv
+        } catch {
+            steps.append("file=ERR\((error as NSError).code)")
+            trace.append("H:" + steps.joined(separator: " "))
+            return nil
+        }
+        resetTapStats()
+        let writeQueue = engineWriteQueue
+        input.installTap(onBus: 0, bufferSize: 4096, format: hwFormat) {
+            [weak self] buffer, _ in
+            guard let self else { return }
+            let ratio = file.processingFormat.sampleRate / hwFormat.sampleRate
+            let capacity = AVAudioFrameCount(
+                ceil(Double(buffer.frameLength) * ratio)) + 1024
+            guard let out = AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat, frameCapacity: capacity)
+            else { return }
+            var consumed = false
+            let status = converter.convert(to: out, error: nil) {
+                _, outStatus in
+                if consumed {
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                consumed = true
+                outStatus.pointee = .haveData
+                return buffer
+            }
+            guard status != .error, out.frameLength > 0 else { return }
+            // Level from the converted (always float32) buffer.
+            if let channel = out.floatChannelData?[0] {
+                let count = Int(out.frameLength)
+                var sumSquares: Float = 0
+                var peak: Float = 0
+                for i in 0..<count {
+                    let v = channel[i]
+                    sumSquares += v * v
+                    let a = abs(v)
+                    if a > peak { peak = a }
+                }
+                let rms = sqrt(sumSquares / Float(max(count, 1)))
+                let levelDB = Float(
+                    20 * log10(Double(max(rms, 1e-7))))
+                let peakDB = Float(
+                    20 * log10(Double(max(peak, 1e-7))))
+                self.tapLock.lock()
+                self.tapLevelDB = levelDB
+                if peakDB > self.tapPeakDB { self.tapPeakDB = peakDB }
+                self.tapBufferCount += 1
+                self.tapLock.unlock()
+            } else {
+                self.tapLock.lock()
+                self.tapBufferCount += 1
+                self.tapLock.unlock()
+            }
+            writeQueue.async { try? file.write(from: out) }
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+            steps.append("eng=ok")
+        } catch {
+            steps.append("eng=ERR\((error as NSError).code)")
+            input.removeTap(onBus: 0)
+            trace.append("H:" + steps.joined(separator: " "))
+            return nil
+        }
+        // A started engine that never delivers a buffer is the same
+        // refusal as record() false, one layer down; give the input
+        // unit a brief window to produce its first buffer before
+        // declaring this rung failed.
+        let deadline = Date().addingTimeInterval(0.9)
+        while Date() < deadline {
+            if tapStatsSnapshot().buffers > 0 { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let stats = tapStatsSnapshot()
+        steps.append("buf=\(stats.buffers)")
+        steps.append("peak=\(Int(stats.peakDB))")
+        trace.append("H:" + steps.joined(separator: " "))
+        guard stats.buffers > 0 else {
+            input.removeTap(onBus: 0)
+            engine.stop()
+            return nil
+        }
+        tapEngine = engine
+        tapFile = file
+        tapConverter = converter
+        isEngineRecording = true
+        return url
+    }
+
+    /// Tear down the engine capture: stop the unit first (no new tap
+    /// callbacks), then close the file on the write queue so queued
+    /// writes land before AVAudioFile finalizes the WAV header.
+    private func stopEngineRecording() {
+        guard isEngineRecording else { return }
+        isEngineRecording = false
+        tapEngine?.inputNode.removeTap(onBus: 0)
+        tapEngine?.stop()
+        tapEngine = nil
+        tapConverter = nil
+        engineWriteQueue.sync { tapFile = nil }
+    }
+
     func startRecording() throws {
         let session = AVAudioSession.sharedInstance()
         // Round-2 diagnostics (2026-12-23): the round-1 fix (stop all
@@ -272,6 +457,10 @@ final class MicrophoneInput: AudioInputSource {
         // creation timing (created before session activation). The
         // full trace rides in the thrown error's detail, so one
         // screenshot of the failure banner carries the whole picture.
+        // Round 3 (same day): the round-2 trace came back with
+        // prep=1 / rec=0 on EVERY rung and a healthy environment, so
+        // the engine input-tap path (attemptEngineRecording) now runs
+        // first and the ladder below is the fallback; see the H rung.
         var trace: [String] = [environmentProbe()]
         // Start from a clean slate: deactivate first, so a half-active
         // session state left by a previous turn (or another in-process
@@ -318,6 +507,20 @@ final class MicrophoneInput: AudioInputSource {
             // on-device failures with Side Search killed and music
             // stopped showed exactly that record() refusal.
             waitForInputRoute(session, portType: .bluetoothHFP, timeout: 1.5)
+        }
+        // Rung H (round 3, 2026-12-23): the AVAudioEngine input-tap
+        // path, tried FIRST. The round-2 trace proved the recorder
+        // refuses (record() false) in every configuration while its
+        // prepare step succeeds, so the engine path is the primary
+        // recording route now; the recorder ladder below remains as
+        // the fallback (and, when both fail, its trace plus the H
+        // trace together pin the block below both APIs).
+        if let engineURL = attemptEngineRecording(trace: &trace) {
+            recordLog.notice(
+                "record started (engine): \(trace.joined(separator: " | "), privacy: .public)")
+            currentURL = engineURL
+            startSilenceMonitor()
+            return
         }
         var started: (rec: AVAudioRecorder, url: URL)?
         do {
@@ -536,6 +739,7 @@ final class MicrophoneInput: AudioInputSource {
     @discardableResult
     func stopRecording() -> URL? {
         stopSilenceMonitor()
+        stopEngineRecording()
         recorder?.stop()
         recorder = nil
         return currentURL
@@ -564,12 +768,26 @@ final class MicrophoneInput: AudioInputSource {
     }
 
     private func checkSilence() {
+        if isEngineRecording {
+            // Engine path: the tap keeps the latest buffer level;
+            // it plays the role of the recorder's meter.
+            if tapStatsSnapshot().levelDB >= Self.silenceThresholdDB {
+                lastAudibleDate = Date()
+                return
+            }
+            fireAutoStopIfSilenceElapsed()
+            return
+        }
         guard let rec = recorder, rec.isRecording else { return }
         rec.updateMeters()
         if rec.averagePower(forChannel: 0) >= Self.silenceThresholdDB {
             lastAudibleDate = Date()
             return
         }
+        fireAutoStopIfSilenceElapsed()
+    }
+
+    private func fireAutoStopIfSilenceElapsed() {
         guard !autoStopFired,
               Date().timeIntervalSince(lastAudibleDate) >= Self.silenceLimit
         else { return }

@@ -24,11 +24,13 @@ protocol AudioInputSource: AnyObject {
 
 enum AudioInputError: LocalizedError {
     case startFailed
-    /// Another app holds a non-interruptible audio session
-    /// (AVAudioSessionErrorCodeCannotInterruptOthers, OSStatus
-    /// '!int' = 560557684), so our session could not activate even
-    /// after retries. Seen on device 2026-12-23 while Side Search
-    /// (side-button assistant experiment) was holding the mic.
+    /// The session could not activate because audio could not be
+    /// interrupted (AVAudioSessionErrorCodeCannotInterruptOthers,
+    /// OSStatus '!int' = 560557684), even after a deactivate-reset
+    /// and retries. First seen on device 2026-12-23 during the Side
+    /// Search experiment, but it also reproduced with Side Search
+    /// force-quit and music stopped, so a stuck session/route state
+    /// on our side is at least as likely as another app.
     case cannotInterrupt
 
     var errorDescription: String? {
@@ -96,7 +98,8 @@ final class MicrophoneInput: AudioInputSource {
         // what keeps speech intelligible in station noise; .spokenAudio
         // left the raw noisy signal for the recognizer to choke on.
         // allowBluetooth lets earphone mics be used when connected.
-        for attempt in 0..<3 {
+        var didResetSession = false
+        for attempt in 0..<4 {
             do {
                 try session.setCategory(
                     .playAndRecord, mode: .voiceChat,
@@ -107,9 +110,39 @@ final class MicrophoneInput: AudioInputSource {
                 let isInterruptConflict =
                     (error as NSError).code == Self.cannotInterruptCode
                 guard isInterruptConflict else { throw error }
-                if attempt == 2 { throw AudioInputError.cannotInterrupt }
-                Thread.sleep(forTimeInterval: 0.35)
+                if attempt == 3 { throw AudioInputError.cannotInterrupt }
+                if !didResetSession {
+                    // Clear any half-active session state (including a
+                    // route left half-switched by an earlier attempt)
+                    // before retrying; a plain retry can keep hitting
+                    // the same stuck activation. Reproduced on device
+                    // 2026-12-23 even with Side Search force-quit and
+                    // music stopped, so the reset matters more than
+                    // waiting for another app.
+                    try? session.setActive(
+                        false, options: [.notifyOthersOnDeactivation])
+                    didResetSession = true
+                }
+                Thread.sleep(forTimeInterval: 0.4)
             }
+        }
+    }
+
+    /// Poll until the session's input route actually includes the
+    /// given port type (or the timeout passes). setPreferredInput
+    /// only *asks* for a route change; a Bluetooth HFP switch settles
+    /// asynchronously, and starting the recorder before the input
+    /// exists makes record() return false.
+    private func waitForInputRoute(
+        _ session: AVAudioSession,
+        portType: AVAudioSession.PortType,
+        timeout: TimeInterval
+    ) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if session.currentRoute.inputs.contains(
+                where: { $0.portType == portType }) { return }
+            Thread.sleep(forTimeInterval: 0.1)
         }
     }
 
@@ -125,12 +158,25 @@ final class MicrophoneInput: AudioInputSource {
         // which returns output to the normal route. Without a Bluetooth
         // input, fall back to the built-in mic array; the bare default
         // route can pick a far-field input in noise.
+        var selectedBluetooth = false
+        var builtInInput: AVAudioSessionPortDescription?
         if let inputs = session.availableInputs {
+            builtInInput = inputs.first(where: { $0.portType == .builtInMic })
             if let bluetooth = inputs.first(where: { $0.portType == .bluetoothHFP }) {
                 try? session.setPreferredInput(bluetooth)
-            } else if let builtIn = inputs.first(where: { $0.portType == .builtInMic }) {
+                selectedBluetooth = true
+            } else if let builtIn = builtInInput {
                 try? session.setPreferredInput(builtIn)
             }
+        }
+        if selectedBluetooth {
+            // The HFP route switch settles asynchronously; recording
+            // before the input route exists makes record() return
+            // false. This wait is the fix for the regression the
+            // Bluetooth-first priority (2026-12-23) introduced:
+            // on-device failures with Side Search killed and music
+            // stopped showed exactly that record() refusal.
+            waitForInputRoute(session, portType: .bluetoothHFP, timeout: 1.5)
         }
 
         let url = FileManager.default.temporaryDirectory
@@ -143,18 +189,29 @@ final class MicrophoneInput: AudioInputSource {
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false,
         ]
-        let rec = try AVAudioRecorder(url: url, settings: settings)
-        rec.isMeteringEnabled = true
-        rec.prepareToRecord()
+        func makeRecorder() throws -> AVAudioRecorder {
+            let rec = try AVAudioRecorder(url: url, settings: settings)
+            rec.isMeteringEnabled = true
+            rec.prepareToRecord()
+            return rec
+        }
+        var rec = try makeRecorder()
         if !rec.record() {
-            // A Bluetooth HFP route selected just above settles
-            // asynchronously; the first record() can refuse while
-            // the route is still switching. One short retry covers
-            // that window (seen on device 2026-12-23 as a bare
-            // "録音を開始できませんでした。").
             Thread.sleep(forTimeInterval: 0.3)
             rec.prepareToRecord()
-            guard rec.record() else { throw AudioInputError.startFailed }
+            if !rec.record() {
+                // Last resort: drop the Bluetooth preference and fall
+                // back to the built-in mic for this recording. A
+                // recording on the phone mic beats no recording when
+                // the HFP route never settles.
+                guard selectedBluetooth, let builtIn = builtInInput else {
+                    throw AudioInputError.startFailed
+                }
+                try? session.setPreferredInput(builtIn)
+                waitForInputRoute(session, portType: .builtInMic, timeout: 1.0)
+                rec = try makeRecorder()
+                guard rec.record() else { throw AudioInputError.startFailed }
+            }
         }
         recorder = rec
         currentURL = url

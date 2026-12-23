@@ -40,6 +40,28 @@ private final class TrialSession {
         lengthPredictor = try TrialDuration(url: modelDirectory.appendingPathComponent("duration-weights.f32"))
     }
 
+    /// Force-load every DiT model a request in this session could
+    /// select — each manifest shape, and for a distilled sampler
+    /// each step's per-step package — without running a prediction.
+    /// Loading is the side effect that matters. A segment preload
+    /// only warms the shapes its own frame/context counts select;
+    /// a reply sentence selecting any other shape otherwise pays
+    /// several full model loads mid-reply (18 s of load time in the
+    /// first on-device breakdown for the PDD4 voice, whose full set
+    /// is 3 shapes x 4 steps = 12 models, exactly the cache limit).
+    /// Passing each function's own frame/context counts selects
+    /// that function itself, so the loop covers the set exactly.
+    func warmAllDiTModels() throws {
+        for function in models.manifest.ditFunctions {
+            for step in 0..<dit.stepCount {
+                try Task.checkCancellation()
+                _ = try models.selectDiT(
+                    frames: function.frames, context: function.context,
+                    preparing: true, step: step)
+            }
+        }
+    }
+
     func text(_ prompt: String, delivery: V5Delivery) throws -> TrialCondition {
         let ids = try tokenizer.encode(prompt, delivery: delivery)
         if let lastText, lastText.ids == ids { return lastText.condition }
@@ -232,6 +254,14 @@ public actor IrodoriV5Engine {
         try synthesize(request, retainAudio: true)
     }
 
+    /// Load every DiT model this session could select (all shapes,
+    /// and every per-step package for distilled samplers) without
+    /// synthesizing anything, so no reply sentence pays a first
+    /// load mid-reply. See TrialSession.warmAllDiTModels.
+    public func warmDiTModels() throws {
+        try getSession().warmAllDiTModels()
+    }
+
     private func synthesize(_ request: IrodoriV5Request, retainAudio: Bool,
                             firstSegmentProgress: (@Sendable (IrodoriV5PreloadStage) -> Void)? = nil) throws -> IrodoriV5Result {
         let delivery: V5Delivery = IrodoriV5Markup.matches(in: request.text).isEmpty ? .plain : .markup
@@ -414,6 +444,7 @@ public actor IrodoriV5Engine {
     public func preloadFirstSegment(_ request: IrodoriV5Request,
                                     progress: @Sendable @escaping (IrodoriV5PreloadStage) -> Void) throws -> IrodoriV5Metrics { throw unsupported }
     public func preload(_ request: IrodoriV5Request) throws -> IrodoriV5Metrics { throw unsupported }
+    public func warmDiTModels() throws { throw unsupported }
     public func synthesize(_ request: IrodoriV5Request) throws -> IrodoriV5Result { throw unsupported }
     public func unload() {}
     public func importReference(from url: URL) throws -> (IrodoriV5Reference, Bool) { throw unsupported }

@@ -68,6 +68,20 @@ final class MicrophoneInput: AudioInputSource {
     /// normal distance sits around -25…-35 dB, while the .voiceChat
     /// noise suppression keeps a quiet room's floor near -50 dB.
     static let silenceThresholdDB: Float = -45
+    /// Peak level (dBFS) at or above this also counts as audible.
+    /// The average alone misjudged real speech as silence (user
+    /// report, 2026-12-23, on both the auto and Haas-only routes, so
+    /// the fault was here and not in any transcription path): each
+    /// poll averages only ~0.1 s, the .voiceChat voice processing
+    /// gates everything that is not clearly voice, and the Bluetooth
+    /// HFP mic delivers a low-level signal to begin with — between
+    /// phrases the average can sit under -45 dBFS for seconds while
+    /// the user is still talking. Peaks are not fooled that way:
+    /// speech peaks inside the same window reach -30 dBFS or higher
+    /// even when its average is low, while a quiet room's noise peaks
+    /// stay far below this line. True silence fails both tests, so
+    /// the 2 s stop after the user actually stops is unchanged.
+    static let silencePeakThresholdDB: Float = -32
 
     var onSilenceAutoStop: (() -> Void)?
 
@@ -88,6 +102,11 @@ final class MicrophoneInput: AudioInputSource {
     private var tapBufferCount = 0
     private var tapLevelDB: Float = -120
     private var tapPeakDB: Float = -120
+    /// Peak of the most recent tap buffer only (tapPeakDB is the
+    /// cumulative maximum, kept for the start trace). The silence
+    /// monitor reads this: it needs "was there a speech peak just
+    /// now", not "was there ever one".
+    private var tapLastPeakDB: Float = -120
     private var silenceTimer: Timer?
     private var lastAudibleDate = Date()
     private var autoStopFired = false
@@ -278,10 +297,10 @@ final class MicrophoneInput: AudioInputSource {
 
     // MARK: - Engine input-tap recording (round 3)
 
-    private func tapStatsSnapshot() -> (buffers: Int, levelDB: Float, peakDB: Float) {
+    private func tapStatsSnapshot() -> (buffers: Int, levelDB: Float, peakDB: Float, lastPeakDB: Float) {
         tapLock.lock()
         defer { tapLock.unlock() }
-        return (tapBufferCount, tapLevelDB, tapPeakDB)
+        return (tapBufferCount, tapLevelDB, tapPeakDB, tapLastPeakDB)
     }
 
     private func resetTapStats() {
@@ -289,6 +308,7 @@ final class MicrophoneInput: AudioInputSource {
         tapBufferCount = 0
         tapLevelDB = -120
         tapPeakDB = -120
+        tapLastPeakDB = -120
         tapLock.unlock()
     }
 
@@ -377,6 +397,7 @@ final class MicrophoneInput: AudioInputSource {
                 let peakDB = Float(
                     20 * log10(Double(max(peak, 1e-7))))
                 if peakDB > self.tapPeakDB { self.tapPeakDB = peakDB }
+                self.tapLastPeakDB = peakDB
                 self.tapBufferCount += 1
                 self.tapLock.unlock()
                 rawLevelSeen = true
@@ -419,6 +440,7 @@ final class MicrophoneInput: AudioInputSource {
                 self.tapLock.lock()
                 self.tapLevelDB = levelDB
                 if peakDB > self.tapPeakDB { self.tapPeakDB = peakDB }
+                self.tapLastPeakDB = peakDB
                 self.tapBufferCount += 1
                 self.tapLock.unlock()
             } else {
@@ -696,8 +718,13 @@ final class MicrophoneInput: AudioInputSource {
     private func checkSilence() {
         if isEngineRecording {
             // Engine path: the tap keeps the latest buffer level;
-            // it plays the role of the recorder's meter.
-            if tapStatsSnapshot().levelDB >= Self.silenceThresholdDB {
+            // it plays the role of the recorder's meter. Same
+            // average-or-peak rule as the recorder path (see
+            // silencePeakThresholdDB): the buffer RMS alone reads
+            // real speech as silence under voice processing.
+            let stats = tapStatsSnapshot()
+            if stats.levelDB >= Self.silenceThresholdDB
+                || stats.lastPeakDB >= Self.silencePeakThresholdDB {
                 lastAudibleDate = Date()
                 return
             }
@@ -706,7 +733,14 @@ final class MicrophoneInput: AudioInputSource {
         }
         guard let rec = recorder, rec.isRecording else { return }
         rec.updateMeters()
-        if rec.averagePower(forChannel: 0) >= Self.silenceThresholdDB {
+        // Average OR peak: updateMeters() covers only the ~0.1 s
+        // since the previous poll, and under .voiceChat the average
+        // of genuine speech can stay below the silence line for a
+        // full 2 s (phrase gaps, quiet voice, low-level HFP mic),
+        // which cut users off mid-sentence. A speech peak in the
+        // same window is unambiguous evidence of talking.
+        if rec.averagePower(forChannel: 0) >= Self.silenceThresholdDB
+            || rec.peakPower(forChannel: 0) >= Self.silencePeakThresholdDB {
             lastAudibleDate = Date()
             return
         }

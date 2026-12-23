@@ -189,6 +189,16 @@ final class BridgeClient: @unchecked Sendable {
                 // it (URLSession.shared's own defaults stay untouched).
                 request.timeoutInterval = waitSeconds + 10
                 let (data, response) = try await URLSession.shared.data(for: request)
+                if let http = response as? HTTPURLResponse, http.statusCode == 404 {
+                    // The bridge has no such turn (it restarted and
+                    // lost its in-memory results, or the result aged
+                    // out): waiting cannot bring it back, so fail the
+                    // turn now instead of polling an empty slot until
+                    // the caller's 15-minute deadline. A turnId is
+                    // registered before its POST returns, so a 404 is
+                    // never a "not yet" race.
+                    return .turnError
+                }
                 if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                     let decoded = try JSONDecoder().decode(ResultResponse.self, from: data)
                     switch decoded.status {

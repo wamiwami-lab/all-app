@@ -1,5 +1,6 @@
 import IrodoriTTSV5
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Settings: bridge endpoint, on-device voice model, and the voice route.
 struct RingSettingsView: View {
@@ -199,15 +200,25 @@ private struct IrodoriSettingsSection: View {
     }
 }
 
-/// On-device transcription (Haas-ja) model management and toggle.
+/// On-device transcription (Haas-ja-v1.5) model management, mode
+/// selection, and speaker-focus enrollment.
 private struct HaasSettingsSection: View {
     @ObservedObject var haas: HaasTranscriber
     @AppStorage(HaasTranscriber.enabledDefaultsKey) private var enabled = true
+    @AppStorage(HaasTranscriber.modeDefaultsKey)
+    private var mode = HaasTranscriber.defaultMode
+    @AppStorage(HaasTranscriber.focusDefaultsKey) private var focus = true
     @State private var confirmingDelete = false
+    @State private var importingEnrollment = false
 
     var body: some View {
         Section {
             Toggle("端末内文字起こし（Haas）を使う", isOn: $enabled)
+
+            Picker("書き起こし方", selection: $mode) {
+                Text("そのまま").tag("verbatim")
+                Text("整えて（言い淀みを除く）").tag("intended")
+            }
 
             if haas.downloading {
                 VStack(alignment: .leading, spacing: 8) {
@@ -228,7 +239,7 @@ private struct HaasSettingsSection: View {
             } else if haas.installed {
                 LabeledContent(
                     "モデル",
-                    value: "ダウンロード済み（\(HaasTranscriber.formatBytes(HaasTranscriber.expectedBytes))）")
+                    value: "ダウンロード済み（\(HaasTranscriber.formatBytes(HaasTranscriber.expectedTotalBytes))）")
                 Button(role: .destructive) {
                     confirmingDelete = true
                 } label: {
@@ -239,7 +250,7 @@ private struct HaasSettingsSection: View {
                     haas.downloadModel()
                 } label: {
                     Label(
-                        "モデルをダウンロード（約167MB）",
+                        "モデルをダウンロード（約719MB）",
                         systemImage: "arrow.down.circle")
                 }
                 LabeledContent(
@@ -255,7 +266,7 @@ private struct HaasSettingsSection: View {
         } header: {
             Text("端末内文字起こし（Haas）")
         } footer: {
-            Text("モデルはHugging Faceから取得し、SHA-256で検証してこの端末内だけに保存します。自動経路では、iOS標準とKanariaのどちらも聞き取れなかったときに端末内で聞き直します（オフライン保険）。文字起こし: Haas-ja（Third Intelligence原版の三値版、Studio Yebisu、Apache-2.0）。推論エンジン: Haas-Voiceのhaas-core（Apache-2.0）。")
+            Text("モデルはGitHub（all-appのhaas-assetsブランチ）から取得し、ファイルごとにSHA-256で検証してこの端末内だけに保存します。自動経路では、iOS標準とKanariaのどちらも聞き取れなかったときに端末内で聞き直します（オフライン保険）。文字起こし: Haas-ja-v1.5（Third Intelligence、Apache-2.0）。推論エンジン: 公式HaasCoreML（Core ML）。")
         }
         .confirmationDialog(
             "モデルを削除しますか？", isPresented: $confirmingDelete,
@@ -263,7 +274,41 @@ private struct HaasSettingsSection: View {
         ) {
             Button("削除", role: .destructive) { haas.deleteModel() }
         } message: {
-            Text("約167MBのモデルを端末から削除します。文字起こしはiOS標準とKanariaのみに戻ります。")
+            Text("約719MBのモデルを端末から削除します。文字起こしはiOS標準とKanariaのみに戻ります。声の登録は残ります。")
+        }
+
+        Section {
+            Toggle("話者フォーカスを使う", isOn: $focus)
+                .disabled(!haas.voiceprintRegistered)
+            if haas.voiceprintRegistered {
+                LabeledContent("声の登録", value: "登録済み")
+                Button(role: .destructive) {
+                    haas.deleteEnrollment()
+                } label: {
+                    Label("声の登録を削除", systemImage: "trash")
+                }
+            } else if haas.enrolling {
+                ProgressView("声を登録中…")
+            } else {
+                Button {
+                    importingEnrollment = true
+                } label: {
+                    Label("登録音声を取り込む", systemImage: "waveform.badge.plus")
+                }
+                .disabled(!haas.installed)
+            }
+        } header: {
+            Text("話者フォーカス")
+        } footer: {
+            Text("自分の声だけの録音（0.5〜60秒）を取り込むと、声紋を作って端末内に保存します（音声そのものは残しません）。他の人の声が重なったときに、登録した声を追って聞き取ります。モデルを取得してから取り込んでください。")
+        }
+        .fileImporter(
+            isPresented: $importingEnrollment,
+            allowedContentTypes: [.audio]
+        ) { result in
+            if case .success(let url) = result {
+                haas.importEnrollment(fileURL: url)
+            }
         }
     }
 }

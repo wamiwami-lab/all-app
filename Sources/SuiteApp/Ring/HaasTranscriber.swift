@@ -1,40 +1,65 @@
 import CryptoKit
 import Foundation
-import HaasFFI
+import HaasCoreML
 import UIKit
 
-/// On-device Japanese transcription via Haas-ja (ternary-quantized
-/// model, Rust engine vendored under Rust/haas-core, C FFI in
-/// Rust/haas-ffi).
+/// On-device Japanese transcription via Haas-ja-v1.5 (official Core ML
+/// engine, vendored under Packages/HaasCoreML; swapped in 2026-12-23
+/// for the v1.0 ternary model + Rust haas-core engine, whose accuracy
+/// the user found wanting on device).
 ///
 /// Position in the pipeline: offline insurance. The auto route still
 /// races iOS Speech against Kanaria (K70) first; Haas runs only when
 /// both heard nothing (e.g. K70 unreachable and iOS Speech lost in
 /// noise), or when the user picks the Haas-only route in Settings.
-/// It is deliberately not a third racer: the FFI call is blocking and
-/// cannot be cancelled, so as a race loser it would keep burning CPU
-/// and memory (rayon threads, ~200 MB RSS on the measured host) after
-/// the winner already returned, competing with reply synthesis.
+/// It is deliberately not a third racer: an engine run cannot be
+/// cancelled, so as a race loser it would keep burning CPU and memory
+/// after the winner already returned.
 ///
-/// The model (167 MiB) is downloaded in-app from Settings, verified
-/// against the pinned SHA-256 (same file and hash as the Android
-/// app), and kept in Application Support, excluded from backup —
-/// the same arrangement as the Irodori voice model. Unlike Irodori
-/// there is no partial-download resume: at 167 MiB a restart is
-/// acceptable, and a single file keeps verification simple.
+/// The model (about 719 MB on disk: pre-compiled .mlmodelc bundles,
+/// decoder and tokenizer files) is too large for a single repository
+/// file, so it is hosted split on the `haas-assets` branch of the
+/// all-app repository (the same arrangement as the PDD packs on
+/// ring-app's `pdd-assets` branch): a manifest lists every model file
+/// with its byte count and SHA-256, and files over 30 MiB are stored
+/// as ordered part files the download reassembles. Every file is
+/// verified (size + SHA-256) before it is moved into place, and the
+/// verified manifest is kept next to the model so `installed` can be
+/// checked without trusting a single sentinel file.
+///
+/// Speaker focus: the user can import one enrollment recording
+/// (0.5–60 s of their voice alone) in Settings; the speaker network
+/// turns it into a 192-value voiceprint, stored outside the model
+/// directory so it survives model deletion. Transcription then passes
+/// the voiceprint to the engine, which follows that voice when other
+/// voices overlap. The voiceprint is data about the user's own voice,
+/// generated and kept only on this device.
 @MainActor
 final class HaasTranscriber: ObservableObject {
     static let enabledDefaultsKey = "haasEnabled"
+    /// Transcription mode preference: "verbatim" (the model's own
+    /// default, and the user's choice on 2026-12-23 — a faithful
+    /// transcript) or "intended" (fillers and slips cleaned up).
+    /// Switchable in Settings.
+    static let modeDefaultsKey = "haasMode"
+    static let defaultMode = "verbatim"
+    static let modes = ["verbatim", "intended"]
+    /// Whether transcription uses the registered voiceprint.
+    static let focusDefaultsKey = "haasSpeakerFocus"
 
-    /// Same model file, URL, size and hash as Haas Voice for Android
-    /// (HaasEngine.kt in the upstream source).
-    static let modelFilename = "haas-ja-ternary.safetensors"
-    static let modelURL = URL(string:
-        "https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary"
-        + "/resolve/main/haas-ja-ternary.safetensors")!
-    nonisolated static let expectedBytes: UInt64 = 174_627_045
-    nonisolated static let expectedSHA256 =
-        "d213d05ce39b86a345ed165eec036d3620b040c0945ca66508297b98d3b5d84f"
+    static let distributionBase = URL(string:
+        "https://raw.githubusercontent.com/wamiwami-lab/all-app"
+        + "/haas-assets/haas-v15")!
+    /// Sum of the manifest's file sizes for the shipped model
+    /// (Haas-ja-v1.5, Core ML INT8, pre-compiled). The manifest the
+    /// app downloads is authoritative; this constant only backs the
+    /// Settings labels and the free-space check before it is fetched.
+    nonisolated static let expectedTotalBytes: UInt64 = 718_517_228
+    /// Speaker embedding size in the model's config.json.
+    nonisolated static let voiceprintDimension = 192
+    /// Enrollment length limits from the model's config.json
+    /// (enrollment_seconds), in 16 kHz samples.
+    nonisolated static let enrollmentSamples = 8_000...960_000
 
     @Published private(set) var installed = false
     @Published private(set) var downloading = false
@@ -42,61 +67,107 @@ final class HaasTranscriber: ObservableObject {
     @Published private(set) var downloadBytesText: String?
     @Published private(set) var freeBytes: UInt64?
     @Published private(set) var message: String?
+    @Published private(set) var voiceprintRegistered = false
+    @Published private(set) var enrolling = false
 
-    private let directory: URL
+    private let modelDirectory: URL
+    private let enrollmentDirectory: URL
     private let engine = HaasEngineBox()
     private var downloadTask: Task<Void, Never>?
-    private var urlSessionTask: URLSessionDownloadTask?
+    private var currentDownload: HaasFileDownload?
+    private var cachedVoiceprint: [Float]?
 
     var enabled: Bool {
         UserDefaults.standard.object(forKey: Self.enabledDefaultsKey) as? Bool ?? true
     }
 
+    /// The mode new transcriptions run in (Settings preference,
+    /// defaulting to verbatim per the user's 2026-12-23 decision).
+    var currentMode: String {
+        let saved = UserDefaults.standard.string(forKey: Self.modeDefaultsKey)
+        return Self.modes.contains(saved ?? "") ? saved! : Self.defaultMode
+    }
+
+    var speakerFocusEnabled: Bool {
+        UserDefaults.standard.object(forKey: Self.focusDefaultsKey) as? Bool ?? true
+    }
+
     /// True when the on-device route can be attempted right now.
     var available: Bool { enabled && installed }
 
-    private var modelURLOnDisk: URL {
-        directory.appendingPathComponent(Self.modelFilename)
+    private var manifestOnDisk: URL {
+        modelDirectory.appendingPathComponent("haas-manifest.json")
+    }
+
+    private var voiceprintURL: URL {
+        enrollmentDirectory.appendingPathComponent("voiceprint.f32")
     }
 
     init() {
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        directory = support.appendingPathComponent("Haas")
+        modelDirectory = support.appendingPathComponent("HaasV15")
+        enrollmentDirectory = support.appendingPathComponent("HaasEnrollment")
+        // The v1.0 model file belongs to the removed Rust engine and
+        // can never be read again; reclaim its 167 MB on first launch
+        // after the swap.
+        let legacy = support.appendingPathComponent("Haas")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            try? FileManager.default.removeItem(at: legacy)
+        }
         refresh()
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            // The model is mmap-backed; dropping the handle is cheap
-            // and the next transcription reloads it (tens of ms on
-            // the measured host).
-            Task { @MainActor [weak self] in self?.engine.unload() }
+            Task { @MainActor [weak self] in await self?.engine.unload() }
         }
     }
 
     func refresh() {
-        let attributes = try? FileManager.default.attributesOfItem(
-            atPath: modelURLOnDisk.path)
-        let size = (attributes?[.size] as? NSNumber)?.uint64Value
-        // Size is the cheap installed check; the full SHA-256 was
-        // verified when the file was downloaded, before it was moved
-        // into place.
-        installed = size == Self.expectedBytes
+        installed = Self.verifyInstalled(
+            modelDirectory: modelDirectory, manifestURL: manifestOnDisk)
         let key: Set<URLResourceKey> = [.volumeAvailableCapacityKey]
         let documents = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask)[0]
-        let available = (try? directory.resourceValues(forKeys: key)
+        let available = (try? modelDirectory.resourceValues(forKeys: key)
             .volumeAvailableCapacity)
             ?? (try? documents.resourceValues(forKeys: key)
                 .volumeAvailableCapacity)
         freeBytes = available.map { UInt64(max(0, $0)) }
+        voiceprintRegistered = FileManager.default.fileExists(
+            atPath: voiceprintURL.path)
         if installed {
-            var folder = directory
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? folder.setResourceValues(values)
+            excludeFromBackup(modelDirectory)
         }
+    }
+
+    private func excludeFromBackup(_ url: URL) {
+        var folder = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+    }
+
+    /// Installed means: a verified manifest is on disk and every file
+    /// it lists is present with the exact byte count (the SHA-256 of
+    /// each file was verified when it was downloaded, before it was
+    /// moved into place — the same arrangement as the v1.0 model).
+    private nonisolated static func verifyInstalled(
+        modelDirectory: URL, manifestURL: URL
+    ) -> Bool {
+        guard let data = try? Data(contentsOf: manifestURL),
+              let manifest = try? JSONDecoder().decode(
+                HaasV15Manifest.self, from: data)
+        else { return false }
+        let files = FileManager.default
+        for (relativePath, entry) in manifest.files {
+            let url = modelDirectory.appendingPathComponent(relativePath)
+            let size = (try? files.attributesOfItem(atPath: url.path))?[.size]
+                as? NSNumber
+            if size?.uint64Value != entry.bytes { return false }
+        }
+        return true
     }
 
     // MARK: - Model download / removal (Settings)
@@ -104,8 +175,8 @@ final class HaasTranscriber: ObservableObject {
     func downloadModel() {
         guard !downloading, !installed else { return }
         refresh()
-        if let freeBytes, freeBytes < Self.expectedBytes + 50_000_000 {
-            message = "端末の空き容量が足りません（約167MB必要です）。"
+        if let freeBytes, freeBytes < Self.expectedTotalBytes + 100_000_000 {
+            message = "端末の空き容量が足りません（約719MB必要です）。"
             return
         }
         downloading = true
@@ -119,7 +190,7 @@ final class HaasTranscriber: ObservableObject {
                 self.downloadFraction = nil
                 self.downloadBytesText = nil
                 self.downloadTask = nil
-                self.urlSessionTask = nil
+                self.currentDownload = nil
                 self.refresh()
             }
             do {
@@ -136,7 +207,7 @@ final class HaasTranscriber: ObservableObject {
     }
 
     func cancelDownload() {
-        urlSessionTask?.cancel()
+        currentDownload?.cancel()
         downloadTask?.cancel()
     }
 
@@ -145,10 +216,10 @@ final class HaasTranscriber: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             // Wait for any in-flight transcription to finish and the
-            // handle to be freed before removing the file.
-            await self.engine.unloadAndWait()
+            // engine to let go before removing the files.
+            await self.engine.unload()
             do {
-                try FileManager.default.removeItem(at: self.modelURLOnDisk)
+                try FileManager.default.removeItem(at: self.modelDirectory)
                 self.message = "モデルを削除しました。"
             } catch {
                 self.message = error.localizedDescription
@@ -164,78 +235,198 @@ final class HaasTranscriber: ObservableObject {
     }
 
     private enum HaasError: LocalizedError {
-        case verificationFailed
+        case verificationFailed(String)
+        case enrollmentOutOfRange
+        case enrollmentUnreadable
         var errorDescription: String? {
-            "ダウンロードしたモデルの検証（サイズ・SHA-256）に失敗しました。もう一度お試しください。"
+            switch self {
+            case .verificationFailed(let file):
+                return "ダウンロードしたモデルの検証（サイズ・SHA-256）に失敗しました（\(file)）。もう一度お試しください。"
+            case .enrollmentOutOfRange:
+                return "登録音声は0.5〜60秒の長さにしてください。"
+            case .enrollmentUnreadable:
+                return "登録音声を読み込めませんでした。音声ファイルを選んでください。"
+            }
         }
     }
 
-    /// Download to a staging file, verify size + SHA-256, then move
-    /// into place. A failed or cancelled download never leaves a
-    /// half-written file at the installed path.
+    /// Fetch the manifest, then download every listed file (large
+    /// ones as ordered parts), verify size + SHA-256 per file, and
+    /// move each into place. A failed or cancelled download never
+    /// leaves a half-written file at an installed path; the manifest
+    /// is written last, so `installed` only turns true for a complete,
+    /// verified model.
     private func downloadAndInstall() async throws {
-        try FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: true)
-        let staging = directory.appendingPathComponent(".haas-download.partial")
-        try? FileManager.default.removeItem(at: staging)
-        defer { try? FileManager.default.removeItem(at: staging) }
+        let files = FileManager.default
+        try files.createDirectory(
+            at: modelDirectory, withIntermediateDirectories: true)
+        let stagingRoot = modelDirectory.appendingPathComponent(".staging")
+        try? files.removeItem(at: stagingRoot)
+        try files.createDirectory(
+            at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: stagingRoot) }
 
-        let delegate = HaasDownloadDelegate(stagingURL: staging) { [weak self] received in
-            Task { @MainActor [weak self] in
-                guard let self, self.downloading else { return }
-                self.downloadFraction =
-                    Double(received) / Double(Self.expectedBytes)
-                self.downloadBytesText =
-                    "\(Self.formatBytes(UInt64(max(0, received)))) / "
-                    + Self.formatBytes(Self.expectedBytes)
-            }
+        let (manifestData, manifestResponse) = try await URLSession.shared
+            .data(from: Self.distributionBase
+                .appendingPathComponent("manifest.json"))
+        guard let http = manifestResponse as? HTTPURLResponse,
+              http.statusCode == 200
+        else { throw URLError(.badServerResponse) }
+        let manifest = try JSONDecoder().decode(
+            HaasV15Manifest.self, from: manifestData)
+        let total = manifest.totalBytes
+        var completed: UInt64 = 0
+        // Small files first: progress moves immediately, and the one
+        // huge weights file (already split into parts) lands last.
+        let ordered = manifest.files.sorted { $0.value.bytes < $1.value.bytes }
+        for (relativePath, entry) in ordered {
+            try Task.checkCancellation()
+            try await downloadAndVerifyFile(
+                entry: entry, relativePath: relativePath,
+                stagingRoot: stagingRoot,
+                progressBase: completed, total: total)
+            completed += entry.bytes
         }
-        let session = URLSession(
-            configuration: .default, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let task = session.downloadTask(with: Self.modelURL)
-        urlSessionTask = task
-        try await delegate.run(task: task)
-
-        let verified = await Task.detached(priority: .userInitiated) {
-            Self.verifyModelFile(at: staging)
-        }.value
-        guard verified else { throw HaasError.verificationFailed }
         try Task.checkCancellation()
-
-        try? FileManager.default.removeItem(at: modelURLOnDisk)
-        try FileManager.default.moveItem(at: staging, to: modelURLOnDisk)
-        var folder = directory
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? folder.setResourceValues(values)
+        try manifestData.write(to: manifestOnDisk, options: .atomic)
+        excludeFromBackup(modelDirectory)
     }
 
-    /// Size + SHA-256 check, streamed so the 167 MiB file is never
-    /// held in memory. Runs off the main actor.
-    private nonisolated static func verifyModelFile(at url: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else {
-            return false
-        }
-        defer { try? handle.close() }
+    /// Download one manifest file (as a single file or as its ordered
+    /// parts) into staging, stream-verify it, and move it into place.
+    private func downloadAndVerifyFile(
+        entry: HaasV15Manifest.File, relativePath: String,
+        stagingRoot: URL, progressBase: UInt64, total: UInt64
+    ) async throws {
+        let files = FileManager.default
+        let staging = stagingRoot.appendingPathComponent(
+            relativePath.replacingOccurrences(of: "/", with: "_"))
+        try? files.removeItem(at: staging)
+        files.createFile(atPath: staging.path, contents: nil)
+        let writer = try FileHandle(forWritingTo: staging)
+        defer { try? writer.close() }
         var hasher = SHA256()
-        var total: UInt64 = 0
-        while true {
-            let chunk: Data
-            do {
-                guard let data = try handle.read(upToCount: 1 << 20),
-                      !data.isEmpty else { break }
-                chunk = data
-            } catch {
-                return false
+        var written: UInt64 = 0
+        let sources = entry.parts ?? [relativePath]
+        for source in sources {
+            try Task.checkCancellation()
+            let partURL = Self.distributionBase.appendingPathComponent(source)
+            let partTemp = stagingRoot.appendingPathComponent(
+                "part-\(UUID().uuidString)")
+            let download = HaasFileDownload(destination: partTemp) {
+                [weak self] received in
+                Task { @MainActor [weak self] in
+                    guard let self, self.downloading else { return }
+                    let done = progressBase + written + UInt64(max(0, received))
+                    self.downloadFraction = Double(done) / Double(total)
+                    self.downloadBytesText =
+                        "\(Self.formatBytes(done)) / \(Self.formatBytes(total))"
+                }
             }
-            total += UInt64(chunk.count)
-            hasher.update(data: chunk)
+            currentDownload = download
+            try await download.run(url: partURL)
+            currentDownload = nil
+            let reader = try FileHandle(forReadingFrom: partTemp)
+            while true {
+                let chunk = try reader.read(upToCount: 1 << 20)
+                guard let chunk, !chunk.isEmpty else { break }
+                hasher.update(data: chunk)
+                try writer.write(contentsOf: chunk)
+                written += UInt64(chunk.count)
+            }
+            try? reader.close()
+            try? files.removeItem(at: partTemp)
         }
-        guard total == expectedBytes else { return false }
         let digest = hasher.finalize()
             .map { String(format: "%02x", $0) }.joined()
-        return digest == expectedSHA256
+        guard written == entry.bytes, digest == entry.sha256 else {
+            throw HaasError.verificationFailed(relativePath)
+        }
+        let destination = modelDirectory.appendingPathComponent(relativePath)
+        try files.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try? files.removeItem(at: destination)
+        try files.moveItem(at: staging, to: destination)
+    }
+
+    // MARK: - Speaker enrollment (Settings)
+
+    /// Import an enrollment recording, generate its voiceprint with
+    /// the speaker network, and store the voiceprint (192 Float32
+    /// values) outside the model directory. The audio itself is not
+    /// kept. Runs only with the model installed: the speaker network
+    /// is part of the model directory.
+    func importEnrollment(fileURL: URL) {
+        guard installed, !enrolling else { return }
+        enrolling = true
+        message = nil
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.enrolling = false; self.refresh() }
+            do {
+                let scoped = fileURL.startAccessingSecurityScopedResource()
+                defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+                let samples = try HaasCoreML.loadAudio(url: fileURL)
+                guard !samples.isEmpty else {
+                    throw HaasError.enrollmentUnreadable
+                }
+                guard Self.enrollmentSamples.contains(samples.count) else {
+                    throw HaasError.enrollmentOutOfRange
+                }
+                guard let voiceprint = await self.engine.voiceprint(
+                    directory: self.modelDirectory, samples: samples),
+                    voiceprint.count == Self.voiceprintDimension
+                else {
+                    throw HaasError.enrollmentUnreadable
+                }
+                try FileManager.default.createDirectory(
+                    at: self.enrollmentDirectory,
+                    withIntermediateDirectories: true)
+                let data = voiceprint.withUnsafeBufferPointer {
+                    Data(buffer: $0)
+                }
+                try data.write(to: self.voiceprintURL, options: .atomic)
+                self.cachedVoiceprint = voiceprint
+                self.excludeFromBackup(self.enrollmentDirectory)
+                self.message = "声を登録しました。話者フォーカスが使えます。"
+            } catch {
+                self.message = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+            }
+        }
+    }
+
+    func deleteEnrollment() {
+        try? FileManager.default.removeItem(at: voiceprintURL)
+        cachedVoiceprint = nil
+        refresh()
+        message = "声の登録を削除しました。"
+    }
+
+    /// The stored voiceprint, when focus is on and the stored data is
+    /// well-formed (right dimension, unit length — the engine refuses
+    /// anything else, and a bad voiceprint must not cost the whole
+    /// transcription, so invalid data is ignored here instead).
+    private func speakerEmbedding() -> [Float]? {
+        guard speakerFocusEnabled, voiceprintRegistered else { return nil }
+        if let cachedVoiceprint { return cachedVoiceprint }
+        guard let data = try? Data(contentsOf: voiceprintURL),
+              data.count == Self.voiceprintDimension * 4
+        else { return nil }
+        var values = [Float](repeating: 0, count: Self.voiceprintDimension)
+        values.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            data.withUnsafeBytes { raw in
+                if let source = raw.baseAddress {
+                    memcpy(base, source, data.count)
+                }
+            }
+        }
+        let norm = values.reduce(Float(0)) { $0 + $1 * $1 }.squareRoot()
+        guard abs(norm - 1) <= 0.01 else { return nil }
+        cachedVoiceprint = values
+        return values
     }
 
     // MARK: - Transcription
@@ -246,13 +437,13 @@ final class HaasTranscriber: ObservableObject {
     /// engine fails, or nothing was heard.
     func transcribe(fileURL: URL) async -> String? {
         guard available else { return nil }
-        let modelPath = modelURLOnDisk.path
         let samples = await Task.detached(priority: .userInitiated) {
             Self.pcm16kFloatSamples(from: fileURL)
         }.value
         guard let samples, !samples.isEmpty else { return nil }
         guard let text = await engine.transcribe(
-            modelPath: modelPath, samples: samples)
+            directory: modelDirectory, samples: samples,
+            mode: currentMode, speaker: speakerEmbedding())
         else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
@@ -341,82 +532,145 @@ final class HaasTranscriber: ObservableObject {
     }
 }
 
-/// Serializes all FFI calls on one queue: the handle must not be used
-/// concurrently or freed mid-transcription, and the blocking
-/// transcribe call must stay off the main thread.
-private final class HaasEngineBox: @unchecked Sendable {
-    private let queue = DispatchQueue(
-        label: "com.yachiyo.ringapp.haas", qos: .userInitiated)
-    /// Only touched on `queue`.
-    private var handle: OpaquePointer?
+/// The distribution manifest (haas-assets branch, haas-v15/):
+/// every model file with its byte count and SHA-256; large files
+/// name the part files they are split into, in order.
+struct HaasV15Manifest: Decodable {
+    struct File: Decodable {
+        let bytes: UInt64
+        let sha256: String
+        let parts: [String]?
+    }
+    let format: Int
+    let model: String
+    let totalBytes: UInt64
+    let files: [String: File]
+}
 
-    func transcribe(modelPath: String, samples: [Float]) async -> String? {
-        await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                if handle == nil {
-                    handle = haas_load(modelPath)
-                }
-                guard let handle else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                guard let cText = haas_transcribe(
-                    handle, samples, samples.count)
-                else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let text = String(cString: cText)
-                haas_free_string(cText)
-                continuation.resume(returning: text)
-            }
+/// Serializes all engine use behind an async lock: the Core ML
+/// transcriber is documented as not thread-safe, and a race loser
+/// must never share the instance with the call that matters. Loads
+/// the model lazily and keeps it for the process (a load compiles
+/// nothing — the bundles ship pre-compiled — but still costs
+/// seconds on first use).
+actor HaasEngineBox {
+    private var engine: HaasCoreML.HaasTranscriber?
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    private func acquire() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func release() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            // Ownership passes to the next waiter; `busy` stays true.
+            waiters.removeFirst().resume()
         }
     }
 
-    /// Drop the loaded model after any in-flight transcription.
-    func unload() {
-        queue.async { [self] in
-            if let handle { haas_free(handle) }
-            handle = nil
+    private func loadEngine(directory: URL) async -> HaasCoreML.HaasTranscriber? {
+        if let engine { return engine }
+        do {
+            let loaded = try await HaasCoreML.HaasTranscriber.load(
+                directory: directory)
+            engine = loaded
+            return loaded
+        } catch {
+            return nil
         }
     }
 
-    /// Drop the loaded model and wait until that has happened (used
-    /// before deleting the model file).
-    func unloadAndWait() async {
-        await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                if let handle { haas_free(handle) }
-                handle = nil
-                continuation.resume()
-            }
+    func transcribe(
+        directory: URL, samples: [Float], mode: String,
+        speaker: [Float]?
+    ) async -> String? {
+        await acquire()
+        defer { release() }
+        guard let engine = await loadEngine(directory: directory)
+        else { return nil }
+        // A stored mode the model does not offer must not fail the
+        // transcription: fall back to the model's first (default)
+        // mode, which is verbatim for Haas-ja-v1.5.
+        let modes = engine.modes
+        let effectiveMode = modes.contains(mode) ? mode : modes.first
+        do {
+            return try await engine.transcribe(
+                samples, mode: effectiveMode, speakerEmbedding: speaker)
+        } catch {
+            return nil
         }
+    }
+
+    func voiceprint(directory: URL, samples: [Float]) async -> [Float]? {
+        await acquire()
+        defer { release() }
+        guard let engine = await loadEngine(directory: directory)
+        else { return nil }
+        do {
+            return try await engine.voiceprint(enrollment: samples)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Drop the loaded model after any in-flight engine use (memory
+    /// pressure, and before the model files are deleted).
+    func unload() async {
+        await acquire()
+        defer { release() }
+        engine?.releaseEncoder()
+        engine = nil
     }
 }
 
-/// URLSession download delegate: reports progress and moves the
-/// finished temporary file to the staging path synchronously (the
-/// temporary file is deleted when the delegate callback returns).
-private final class HaasDownloadDelegate: NSObject,
+/// One URLSession download of a single file (a whole model file or
+/// one part of a split one) to a destination path, with progress.
+/// The temporary file URLSession hands over is deleted when the
+/// delegate callback returns, so the delegate moves it to the
+/// destination synchronously, like the v1.0 downloader did.
+final class HaasFileDownload: NSObject,
     URLSessionDownloadDelegate, @unchecked Sendable {
-    private let stagingURL: URL
+    private let destination: URL
     private let onProgress: @Sendable (Int64) -> Void
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
     private var moveError: Error?
+    private var task: URLSessionDownloadTask?
 
-    init(stagingURL: URL, onProgress: @escaping @Sendable (Int64) -> Void) {
-        self.stagingURL = stagingURL
+    init(destination: URL,
+         onProgress: @escaping @Sendable (Int64) -> Void) {
+        self.destination = destination
         self.onProgress = onProgress
     }
 
-    func run(task: URLSessionDownloadTask) async throws {
+    func run(url: URL) async throws {
+        let session = URLSession(
+            configuration: .default, delegate: self, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let task = session.downloadTask(with: url)
+        lock.lock()
+        self.task = task
+        lock.unlock()
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             self.continuation = continuation
             lock.unlock()
             task.resume()
         }
+    }
+
+    func cancel() {
+        lock.lock()
+        let task = self.task
+        lock.unlock()
+        task?.cancel()
     }
 
     private func finish(_ result: Result<Void, Error>) {
@@ -440,8 +694,8 @@ private final class HaasDownloadDelegate: NSObject,
         didFinishDownloadingTo location: URL
     ) {
         do {
-            try? FileManager.default.removeItem(at: stagingURL)
-            try FileManager.default.moveItem(at: location, to: stagingURL)
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: location, to: destination)
         } catch {
             lock.lock()
             moveError = error
@@ -457,9 +711,6 @@ private final class HaasDownloadDelegate: NSObject,
             finish(.failure(error))
             return
         }
-        // HTTP errors still "finish" the download with an error page
-        // as the body; the size/SHA-256 check would catch it, but
-        // fail here with a clearer path.
         if let http = task.response as? HTTPURLResponse,
            !(200..<300).contains(http.statusCode) {
             finish(.failure(URLError(.badServerResponse)))

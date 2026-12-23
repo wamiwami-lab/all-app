@@ -30,6 +30,11 @@ packages:
   # product only), as in RingApp. See Packages/IrodoriTTS/Package.swift.
   IrodoriTTS:
     path: Packages/IrodoriTTS
+  # Vendored local copy of the HaasCoreML library from
+  # third-intelligence/Haas-ASR (ondevice/coreml/swift, pinned at the
+  # conversion commit). See Packages/HaasCoreML/Package.swift.
+  HaasCoreML:
+    path: Packages/HaasCoreML
 targets:
   SuiteApp:
     type: application
@@ -51,13 +56,18 @@ targets:
       - package: SendspinKit
       - package: IrodoriTTS
         product: IrodoriTTSV5
+      - package: HaasCoreML
+        product: HaasCoreML
       # Live Activity widget extension (ring reply card on the Lock
       # Screen / Dynamic Island).
       - target: SuiteWidgets
         embed: true
-      # System frameworks the Rust staticlib (libhaas_ffi.a) may
-      # reference through std. embed: false is required (see RingApp
-      # project.yml: without it the Copy step fails on CI).
+      # System frameworks linked explicitly since the Rust era
+      # (libhaas_ffi.a referenced them through std; the Keychain code
+      # also uses Security). embed: false is required (see RingApp
+      # project.yml: without it the Copy step fails on CI). The Rust
+      # engine itself was removed on 2026-12-23 (Haas v1.5 swap);
+      # these stay because they are harmless system frameworks.
       - framework: Security.framework
         embed: false
       - framework: CoreFoundation.framework
@@ -142,21 +152,14 @@ targets:
         # products in DerivedData while the app target would look in
         # BUILD_DIR, breaking module lookup ("no such module"). The
         # post-build script below copies the .app under build/ instead.
-        # Haas-ja on-device transcription: Rust/haas-ffi builds
-        # libhaas_ffi.a in CI into Rust/lib/ (see Rust/CI-UPDATE.md).
-        HEADER_SEARCH_PATHS:
-          - $(inherited)
-          - $(SRCROOT)/Rust/haas-ffi/include
-        LIBRARY_SEARCH_PATHS:
-          - $(inherited)
-          - $(SRCROOT)/Rust/lib
-        OTHER_LDFLAGS:
-          - $(inherited)
-          - -lhaas_ffi
-        OTHER_SWIFT_FLAGS:
-          - $(inherited)
-          - -Xcc
-          - -fmodule-map-file=$(SRCROOT)/Rust/haas-ffi/include/module.modulemap
+        # Haas-ja on-device transcription used to link the Rust
+        # libhaas_ffi.a here (header/library search paths, -lhaas_ffi,
+        # module map flag). Removed on 2026-12-23: v1.5 runs on the
+        # vendored HaasCoreML Swift package instead. The CI workflow
+        # still builds the (now unlinked) staticlib and the Rust/
+        # tree still exists, because the workflow file can only be
+        # edited via the GitHub web UI (the PAT has no Workflows
+        # permission); removing both is a recorded follow-up.
     # Compensation for the remote workflow's Package step, whose zip
     # lines were dropped in the prefilled-link creation: produce
     # SuiteApp-unsigned.ipa at the repo root during the build itself,

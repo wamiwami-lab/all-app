@@ -158,9 +158,25 @@ final class DirectPlayer: ObservableObject {
                         self.isPlaying = false
                     }
                 case .ended:
-                    if self.wasPlayingBeforeInterruption,
-                       AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume) {
-                        self.wasPlayingBeforeInterruption = false
+                    // Consume the flag on ANY .ended: leaving it set
+                    // lets a later, unrelated .ended resume playback
+                    // the user never asked for.
+                    let resumeWanted = self.wasPlayingBeforeInterruption
+                        && AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+                            .contains(.shouldResume)
+                    self.wasPlayingBeforeInterruption = false
+                    // While a ring turn owns the session, this
+                    // auto-resume must not fire: playPause() would
+                    // restart the engine AND reset the session
+                    // category to .playback in the middle of the
+                    // turn (the recording attempt's own session
+                    // deactivation/reactivation can surface as an
+                    // interruption cycle — Lock Screen presses made
+                    // music blip on its own, 2026-12-23). The turn
+                    // machinery decides what plays when it ends.
+                    if resumeWanted,
+                       AudioSessionCoordinator.shared.owner != .ringRecording,
+                       AudioSessionCoordinator.shared.owner != .ringReply {
                         await self.playPause()
                     }
                 @unknown default:

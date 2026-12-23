@@ -51,6 +51,24 @@ final class AudioSessionCoordinator: @unchecked Sendable {
     var pauseMusicHandler: (() async -> Bool)?
     var resumeMusicHandler: (() async -> Void)?
 
+    /// Synchronous music-engine stop, registered by MusicAppState.
+    /// Unlike the pause handler above (async, fire-and-forget, and it
+    /// only pauses the player node), this runs inline on the main
+    /// actor before the ring microphone configures the audio session:
+    /// a still-running music AVAudioEngine keeps its audio I/O unit
+    /// alive across session category changes, and the recorder's own
+    /// unit then cannot start (regression found on device 2026-12-23:
+    /// record() false in every session category while the session
+    /// snapshot looked healthy).
+    var stopMusicEngineHandler: (@MainActor () -> Void)?
+
+    /// Stop the music playback engine now. Callers are main-actor
+    /// recording entry points (RingAppState.beginRecording).
+    @MainActor
+    func stopMusicEngineSync() {
+        stopMusicEngineHandler?()
+    }
+
     private init() {}
 
     func setMusicPlaying(_ playing: Bool) {

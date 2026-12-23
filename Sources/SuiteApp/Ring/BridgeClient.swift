@@ -46,10 +46,14 @@ enum PollOutcome {
 ///     【声:ヤチヨ】) to the text it forwards to Muse, so the reply
 ///     personality follows the selected voice. Omitting "persona"
 ///     (old builds) forwards the text unmarked.
-///   GET  {baseURL}/result/<turnId>
+///   GET  {baseURL}/result/<turnId>?wait=25
 ///     -> { "status": "pending" }
 ///      | { "status": "done",  "replyText": "...", "audioStatus": "none" }
 ///      | { "status": "error", "error": "..." }
+///     The wait query asks the bridge to hold the request open for up
+///     to 25 s and return as soon as the turn leaves "pending" (long
+///     poll, stage 1 of the 2026-12-23 latency work); a turn still
+///     pending after the wait returns "pending" as before.
 ///   GET  {baseURL}/audio/<turnId>
 ///     -> { "status": "pending" } | { "status": "ready", "audioBase64": "..." }
 ///      | { "status": "error" }   (fallback JARVIS audio, on demand only)
@@ -135,19 +139,39 @@ final class BridgeClient: @unchecked Sendable {
         return nil
     }
 
-    /// Poll the bridge until the turn finishes or the deadline passes.
-    /// Individual poll failures (including the app having been suspended)
-    /// are retried, never fatal. The outcome distinguishes "the turn
-    /// failed" (.turnError) from "this polling chunk ran out of time"
-    /// (.timedOut): the caller may re-enter with the same turnId to
-    /// keep waiting, and must not treat a timeout as a failed turn.
+    /// Wait for the turn's result using long polling (stage 1,
+    /// 2026-12-23): each request asks the bridge to hold it open for
+    /// up to 25 s (?wait=25) and returns the moment the turn finishes,
+    /// so one request gets one response and the loop repeats until
+    /// the deadline. This replaces the old 1.5 s interval polling,
+    /// which added up to 1.5 s of pure waiting after the reply landed.
+    /// Individual request failures (including the app having been
+    /// suspended) are retried, never fatal. The outcome distinguishes
+    /// "the turn failed" (.turnError) from "this waiting chunk ran out
+    /// of time" (.timedOut): the caller may re-enter with the same
+    /// turnId to keep waiting, and must not treat a timeout as a
+    /// failed turn.
     func pollResult(turnId: String, deadline: Date) async -> PollOutcome {
         guard let base = configuredURL else { return .timedOut }
-        let url = base.appendingPathComponent("result").appendingPathComponent(turnId)
+        guard var components = URLComponents(
+            url: base.appendingPathComponent("result").appendingPathComponent(turnId),
+            resolvingAgainstBaseURL: false) else { return .timedOut }
         while Date() < deadline {
+            // Cap the hold at the remaining chunk time so a single
+            // long poll does not overshoot the caller's deadline by
+            // a full 25 s.
+            let remaining = deadline.timeIntervalSinceNow
+            let waitSeconds = min(25.0, max(0.0, remaining))
+            components.queryItems = [
+                URLQueryItem(name: "wait", value: String(format: "%.0f", waitSeconds))
+            ]
+            guard let url = components.url else { return .timedOut }
             do {
                 var request = URLRequest(url: url)
-                request.timeoutInterval = 15
+                // The bridge may hold this request for the full wait,
+                // so the per-request timeout must comfortably exceed
+                // it (URLSession.shared's own defaults stay untouched).
+                request.timeoutInterval = waitSeconds + 10
                 let (data, response) = try await URLSession.shared.data(for: request)
                 if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                     let decoded = try JSONDecoder().decode(ResultResponse.self, from: data)
@@ -163,17 +187,20 @@ final class BridgeClient: @unchecked Sendable {
                     case "error":
                         return .turnError
                     default:
-                        break // pending: keep polling
+                        break // pending: the wait elapsed; long-poll again
                     }
                 }
             } catch {
-                // Transient (suspension, network blip): keep polling.
+                // Transient (suspension, network blip): brief pause so
+                // a fast-failing network does not spin, then retry
+                // until the deadline.
+                try? await Task.sleep(nanoseconds: 500_000_000)
             }
-            // 1.5 s interval (was 5 s until 2026-12-20): the reply text
-            // now lands within a few seconds, so a coarse interval was
-            // adding up to 5 s of pure waiting. The request is a tiny
-            // JSON GET over LAN/tailnet, so the cost is negligible.
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if waitSeconds < 1 {
+                // Sub-second remainder: the rounded wait is 0 and the
+                // bridge answers at once; do not spin until the deadline.
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
             if Task.isCancelled { return .cancelled }
         }
         return .timedOut

@@ -285,3 +285,5 @@ final class BridgeClient: @unchecked Sendable {
         )
     }
 }
+
+// CI re-trigger (2026-12-23): previous run failed on hosted runner acquisition, no behavior change.

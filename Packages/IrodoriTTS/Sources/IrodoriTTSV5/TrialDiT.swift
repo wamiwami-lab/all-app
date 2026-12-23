@@ -27,6 +27,11 @@ final class TrialDiT {
     private let sampler: IrodoriV5Sampler
     private let stepTables: [MLMultiArray]
 
+    /// Sampler steps per generation (1 for MeanFlow, more for the
+    /// distilled PDD samplers): how many per-step DiT packages a
+    /// full preload has to force-load per shape.
+    var stepCount: Int { sampler.steps }
+
     init(models: TrialModels, sampler: IrodoriV5Sampler = .meanFlow) throws {
         self.models = models
         self.sampler = sampler

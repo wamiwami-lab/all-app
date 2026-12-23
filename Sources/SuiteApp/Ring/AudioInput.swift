@@ -320,3 +320,5 @@ final class MicrophoneInput: AudioInputSource {
         onSilenceAutoStop?()
     }
 }
+
+// CI re-run trigger (2026-12-23): previous run failed to acquire a hosted runner; no behavior change.

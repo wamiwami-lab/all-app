@@ -1,0 +1,18 @@
+framework module onnxruntime {
+  header "onnxruntime_c_api.h"
+  header "onnxruntime_cxx_api.h"
+  header "onnxruntime_cxx_inline.h"
+  header "onnxruntime_env_config_keys.h"
+  header "onnxruntime_ep_c_api.h"
+  header "onnxruntime_ep_device_ep_metadata_keys.h"
+  header "onnxruntime_float16.h"
+  header "onnxruntime_lite_custom_op.h"
+  header "onnxruntime_run_options_config_keys.h"
+  header "onnxruntime_session_options_config_keys.h"
+  header "coreml_provider_factory.h"
+  header "cpu_provider_factory.h"
+  header "provider_options.h"
+  export *
+  module * { export * }
+  link "c++"
+}

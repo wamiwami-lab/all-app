@@ -1,0 +1,187 @@
+{
+  "name": "Kanaria",
+  "version": "1.0",
+  "model_type": "rnnt",
+  "vocab_size": 5238,
+  "blank_id": 0,
+  "decoder_initial_context": [
+    -1,
+    0
+  ],
+  "max_symbols_per_frame": 1,
+  "encoder_frame_shift_ms": 40,
+  "preprocessing": {
+    "type": "kaldi_fbank",
+    "sample_rate_hz": 16000,
+    "channels": 1,
+    "num_mel_bins": 80,
+    "frame_length_ms": 25,
+    "frame_shift_ms": 10,
+    "window_type": "povey",
+    "dither": 0,
+    "snip_edges": false,
+    "preemphasis_coefficient": 0.97,
+    "low_freq_hz": 20,
+    "high_freq_hz": 7600
+  },
+  "files": {
+    "encoder.onnx": {
+      "size_bytes": 1031438346,
+      "sha256": "423067bc6402049ef88d61e3131940fc4024e103fd23491db249660bda2d5364",
+      "precision": "FP32",
+      "opsets": {
+        "ai.onnx": 18,
+        "com.microsoft": 1
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "float",
+          "shape": [
+            "s45",
+            "s27",
+            80
+          ]
+        },
+        {
+          "name": "x_lens",
+          "dtype": "int64",
+          "shape": [
+            "s45"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "encoder_out",
+          "dtype": "float",
+          "shape": [
+            "s45",
+            "((s27 - 5)//4)",
+            512
+          ]
+        },
+        {
+          "name": "encoder_out_lens",
+          "dtype": "int64",
+          "shape": [
+            "s45"
+          ]
+        }
+      ]
+    },
+    "encoder.q8.onnx": {
+      "size_bytes": 264416316,
+      "sha256": "462b7554baad4a64ec9272cfe5126904c296c5be7e6ca6ada9aa4709d33af115",
+      "precision": "dynamic QInt8 with per-output-channel INT8 ConvNeXt pointwise weights",
+      "opsets": {
+        "ai.onnx": 18,
+        "com.microsoft": 1
+      },
+      "inputs": [
+        {
+          "name": "x",
+          "dtype": "float",
+          "shape": [
+            "s45",
+            "s27",
+            80
+          ]
+        },
+        {
+          "name": "x_lens",
+          "dtype": "int64",
+          "shape": [
+            "s45"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "encoder_out",
+          "dtype": "float",
+          "shape": [
+            "s45",
+            "((s27 - 5)//4)",
+            512
+          ]
+        },
+        {
+          "name": "encoder_out_lens",
+          "dtype": "int64",
+          "shape": [
+            "s45"
+          ]
+        }
+      ]
+    },
+    "decoder.onnx": {
+      "size_bytes": 11796276,
+      "sha256": "c707b1ec5a984187731492ffe7fdcf71d07c3100d00994df95407dd0814b456b",
+      "precision": "FP32",
+      "opsets": {
+        "ai.onnx": 18
+      },
+      "inputs": [
+        {
+          "name": "y",
+          "dtype": "int64",
+          "shape": [
+            "s17",
+            2
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "decoder_out",
+          "dtype": "float",
+          "shape": [
+            "s17",
+            512
+          ]
+        }
+      ]
+    },
+    "joiner.onnx": {
+      "size_bytes": 10748942,
+      "sha256": "d5adbd7cc44de800307c89b55dfc3f6aa7888b071c553e367618c563d5f9071e",
+      "precision": "FP32",
+      "opsets": {
+        "ai.onnx": 18
+      },
+      "inputs": [
+        {
+          "name": "encoder_out",
+          "dtype": "float",
+          "shape": [
+            "s86",
+            512
+          ]
+        },
+        {
+          "name": "decoder_out",
+          "dtype": "float",
+          "shape": [
+            "s86",
+            512
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "logit",
+          "dtype": "float",
+          "shape": [
+            "s86",
+            5238
+          ]
+        }
+      ]
+    },
+    "tokens.txt": {
+      "size_bytes": 45861,
+      "sha256": "591d1ef10411dda0bda1d01c3d7f17d3e6b9bdf4127b617186fae724fd1ba254"
+    }
+  }
+}

@@ -1,17 +1,34 @@
 framework module onnxruntime {
+  // Module map for the vendored NuGet framework (see Package.swift in
+  // the OnnxRuntime package). The framework ships without an umbrella
+  // header, so headers are declared explicitly; the wildcard
+  // `module * { export * }` form is not usable here because inferred
+  // submodules require a module with an umbrella.
+  //
+  // Modular headers: the self-contained C headers. This is the
+  // surface the OrtKanaria target compiles against (the C API only,
+  // by design).
   header "onnxruntime_c_api.h"
-  header "onnxruntime_cxx_api.h"
-  header "onnxruntime_cxx_inline.h"
   header "onnxruntime_env_config_keys.h"
-  header "onnxruntime_ep_c_api.h"
   header "onnxruntime_ep_device_ep_metadata_keys.h"
-  header "onnxruntime_float16.h"
-  header "onnxruntime_lite_custom_op.h"
   header "onnxruntime_run_options_config_keys.h"
   header "onnxruntime_session_options_config_keys.h"
   header "coreml_provider_factory.h"
   header "cpu_provider_factory.h"
+  // Textual headers: declared so the map accounts for every header
+  // present in Headers/, but not built into the module.
+  // onnxruntime_ep_c_api.h has no include guard and must not be
+  // included directly (per its own file-top notice); it is included
+  // once, from the end of onnxruntime_c_api.h. The remaining four
+  // are the C++ API: onnxruntime_float16.h and
+  // onnxruntime_lite_custom_op.h are C++-only, and
+  // onnxruntime_cxx_inline.h is not self-contained (it is included
+  // at the end of onnxruntime_cxx_api.h).
+  textual header "onnxruntime_ep_c_api.h"
+  textual header "onnxruntime_cxx_api.h"
+  textual header "onnxruntime_cxx_inline.h"
+  textual header "onnxruntime_float16.h"
+  textual header "onnxruntime_lite_custom_op.h"
   export *
-  module * { export * }
   link "c++"
 }

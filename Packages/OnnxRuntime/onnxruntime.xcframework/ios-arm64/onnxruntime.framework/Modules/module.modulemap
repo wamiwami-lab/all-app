@@ -11,7 +11,6 @@ framework module onnxruntime {
   header "onnxruntime_session_options_config_keys.h"
   header "coreml_provider_factory.h"
   header "cpu_provider_factory.h"
-  header "provider_options.h"
   export *
   module * { export * }
   link "c++"

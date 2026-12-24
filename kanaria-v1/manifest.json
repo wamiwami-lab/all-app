@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "model": "kanaria-v1.0",
+  "totalBytes": 287011439,
+  "files": {
+    "decoder.onnx": {
+      "bytes": 11796276,
+      "sha256": "c707b1ec5a984187731492ffe7fdcf71d07c3100d00994df95407dd0814b456b"
+    },
+    "joiner.onnx": {
+      "bytes": 10748942,
+      "sha256": "d5adbd7cc44de800307c89b55dfc3f6aa7888b071c553e367618c563d5f9071e"
+    },
+    "tokens.txt": {
+      "bytes": 45861,
+      "sha256": "591d1ef10411dda0bda1d01c3d7f17d3e6b9bdf4127b617186fae724fd1ba254"
+    },
+    "model.json": {
+      "bytes": 4044,
+      "sha256": "5e3a9e0a4844cd766e5494948716eea51bfeaaf4aeeb7befc33bcc0bbad20fec"
+    },
+    "encoder.q8.onnx": {
+      "bytes": 264416316,
+      "sha256": "462b7554baad4a64ec9272cfe5126904c296c5be7e6ca6ada9aa4709d33af115",
+      "parts": [
+        "encoder.q8.onnx.part00",
+        "encoder.q8.onnx.part01",
+        "encoder.q8.onnx.part02",
+        "encoder.q8.onnx.part03",
+        "encoder.q8.onnx.part04",
+        "encoder.q8.onnx.part05",
+        "encoder.q8.onnx.part06",
+        "encoder.q8.onnx.part07",
+        "encoder.q8.onnx.part08"
+      ]
+    }
+  }
+}

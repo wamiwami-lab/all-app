@@ -38,7 +38,7 @@ struct RingSettingsView: View {
                 } header: {
                     Text("文字起こし")
                 } footer: {
-                    Text("KanariaはK70上の音声認識で、駅などの騒音下でもiOS標準より聞き取れます。自動ではiOS標準とKanariaを並行に走らせ、先に聞き取れた方を使います（静かな場所ではiOS標準が速く、騒音下ではKanariaが拾います）。どちらも聞き取れなかったときは、モデル取得済みなら端末内のHaasで聞き直します（K70に届かないときの保険です）。録音音声はブリッジ経由でK70へ送られます（保存はされません）。Haasのみの経路では音声は端末外へ送られません。")
+                    Text("Kanariaは2種類あります：端末内（モデルをダウンロードすると、この端末の中で動く音声認識。駅などの騒音下でもiOS標準より聞き取れます）とサーバー（K70上）。自動では端末内KanariaとiOS標準を並行に走らせ、先に聞き取れた方を使います（静かな場所ではiOS標準が速く、騒音下ではKanariaが拾います）。どちらも聞き取れなかったときは、モデル取得済みなら端末内のHaasで聞き直します。サーバー経路では録音音声がブリッジ経由でK70へ送られます（保存はされません）。端末内Kanaria・Haasのみの経路では、文字起こしのために音声が端末外へ送られることはありません。")
                 }
 
                 Section {
@@ -48,6 +48,8 @@ struct RingSettingsView: View {
                 } footer: {
                     Text("アクションボタンやショートカット（Siri含む）から開始したときだけ、録音の前にジャービス声の短い応答（「はい、ご用命をどうぞ」など）を再生します。再生が終わってから録音が始まるので、応答が録音に入ることはありません。アプリ内のボタンから開始したときは再生しません。")
                 }
+
+                KanariaSettingsSection(kanaria: state.kanaria)
 
                 HaasSettingsSection(haas: state.haas)
 
@@ -66,14 +68,14 @@ struct RingSettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("文字起こし", value: "Kanaria（K70）/ iOS標準 / Haas（端末内）")
+                    LabeledContent("文字起こし", value: "Kanaria（端末内）/ Kanaria（K70）/ iOS標準 / Haas（端末内）")
                     LabeledContent("入力", value: "iPhoneマイク / 指輪マイク（BLE）")
                 } header: {
                     Text("このアプリについて")
                 }
             }
             .navigationTitle("設定")
-            .onAppear { state.voice.refresh(); state.haas.refresh() }
+            .onAppear { state.voice.refresh(); state.haas.refresh(); state.kanaria.refresh() }
         }
     }
 }
@@ -217,6 +219,75 @@ private struct IrodoriSettingsSection: View {
         }
         .onChange(of: enabled) { _, newValue in
             if newValue { voice.preload() }
+        }
+    }
+}
+
+/// On-device transcription (Kanaria v1.0) model management.
+private struct KanariaSettingsSection: View {
+    @ObservedObject var kanaria: KanariaTranscriber
+    @AppStorage(KanariaTranscriber.enabledDefaultsKey) private var enabled = true
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        Section {
+            Toggle("端末内文字起こし（Kanaria）を使う", isOn: $enabled)
+
+            if kanaria.downloading {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let fraction = kanaria.downloadFraction {
+                        ProgressView(value: fraction) {
+                            Text("モデルをダウンロード中…")
+                        } currentValueLabel: {
+                            Text(kanaria.downloadBytesText ?? "")
+                                .monospacedDigit()
+                        }
+                    } else {
+                        ProgressView("ダウンロードを開始中…")
+                    }
+                    Button("中止") { kanaria.cancelDownload() }
+                        .buttonStyle(.borderless)
+                }
+                .padding(.vertical, 4)
+            } else if kanaria.installed {
+                LabeledContent(
+                    "モデル",
+                    value: "ダウンロード済み（\(KanariaTranscriber.formatBytes(KanariaTranscriber.expectedTotalBytes))）")
+                Button(role: .destructive) {
+                    confirmingDelete = true
+                } label: {
+                    Label("モデルを削除", systemImage: "trash")
+                }
+            } else {
+                Button {
+                    kanaria.downloadModel()
+                } label: {
+                    Label(
+                        "モデルをダウンロード（約287MB）",
+                        systemImage: "arrow.down.circle")
+                }
+                LabeledContent(
+                    "端末の空き容量",
+                    value: KanariaTranscriber.formatBytes(kanaria.freeBytes))
+            }
+
+            if let message = kanaria.message {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("端末内文字起こし（Kanaria）")
+        } footer: {
+            Text("モデルはGitHub（all-appのkanaria-assetsブランチ）から取得し、ファイルごとにSHA-256で検証してこの端末内だけに保存します。自動経路ではiOS標準と並行に走らせ、先に聞き取れた方を使います。モデルが無い間、自動経路はiOS標準とHaasで動きます。文字起こし: Kanaria v1.0（Parakeet Inc.、Apache-2.0）。推論エンジン: ONNX Runtime 1.24.4（Microsoft、MIT）。")
+        }
+        .confirmationDialog(
+            "モデルを削除しますか？", isPresented: $confirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("削除", role: .destructive) { kanaria.deleteModel() }
+        } message: {
+            Text("約287MBのモデルを端末から削除します。自動経路はiOS標準とHaasに戻り、Kanariaはサーバー経路（K70）のみになります。")
         }
     }
 }

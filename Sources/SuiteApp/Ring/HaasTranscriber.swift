@@ -9,8 +9,9 @@ import UIKit
 /// the user found wanting on device).
 ///
 /// Position in the pipeline: offline insurance. The auto route still
-/// races iOS Speech against Kanaria (K70) first; Haas runs only when
-/// both heard nothing (e.g. K70 unreachable and iOS Speech lost in
+/// races iOS Speech against Kanaria (on-device since 2026-12-24;
+/// before that the K70 server) first; Haas runs only when
+/// both heard nothing (e.g. iOS Speech and Kanaria both lost in
 /// noise), or when the user picks the Haas-only route in Settings.
 /// It is deliberately not a third racer: an engine run cannot be
 /// cancelled, so as a race loser it would keep burning CPU and memory

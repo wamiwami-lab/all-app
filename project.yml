@@ -35,6 +35,12 @@ packages:
   # conversion commit). See Packages/HaasCoreML/Package.swift.
   HaasCoreML:
     path: Packages/HaasCoreML
+  # ONNX Runtime 1.24.4 (official NuGet binaries, vendored because
+  # the upstream Swift package repo is unavailable) plus the
+  # OrtKanaria C shim, for on-device Kanaria v1.0 transcription.
+  # See Packages/OnnxRuntime/Package.swift.
+  OnnxRuntime:
+    path: Packages/OnnxRuntime
 targets:
   SuiteApp:
     type: application
@@ -69,6 +75,16 @@ targets:
         product: IrodoriTTSV5
       - package: HaasCoreML
         product: HaasCoreML
+      - package: OnnxRuntime
+        product: OnnxRuntime
+      # The ONNX Runtime static library (Kanaria) references Core ML
+      # (its CoreML execution provider is compiled in) and Accelerate
+      # (MLAS kernels) even though Kanaria runs on the CPU provider;
+      # link both so the archive's symbols resolve.
+      - framework: CoreML.framework
+        embed: false
+      - framework: Accelerate.framework
+        embed: false
       # Live Activity widget extension (ring reply card on the Lock
       # Screen / Dynamic Island).
       - target: SuiteWidgets

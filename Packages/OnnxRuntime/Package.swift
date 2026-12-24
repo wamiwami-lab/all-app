@@ -19,7 +19,10 @@ import PackageDescription
 // Swift only calls the three functions in ort_kanaria.h.
 let package = Package(
     name: "OnnxRuntime",
-    platforms: [.iOS(.v18)],
+    // NOTE: .iOS(.v18) needs swift-tools-version 6.0; with 5.9 the
+    // newest available case is .v17. The app's deployment target
+    // (iOS 18.0, set in project.yml) still governs the final build.
+    platforms: [.iOS(.v17)],
     products: [
         .library(name: "OnnxRuntime", targets: ["OrtKanaria"])
     ],

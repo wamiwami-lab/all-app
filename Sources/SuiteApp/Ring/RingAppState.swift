@@ -18,18 +18,25 @@ struct Turn: Codable, Identifiable {
     let voiceRoute: String?
 }
 
-/// Transcription route. Kanaria (via the K70 bridge) is far more robust
-/// in noise than iOS Speech, which often detects no speech at all in a
-/// station. Haas (on-device, model downloaded in Settings) is the
-/// offline insurance: in the auto route it runs only when both racers
-/// heard nothing, because its blocking FFI call cannot be cancelled
-/// and as a race loser it would keep consuming CPU/memory after the
-/// winner returned.
+/// Transcription route. Kanaria (Parakeet Inc.) runs in two places:
+/// on-device (model downloaded in Settings; ONNX Runtime) and on the
+/// K70 server (via the bridge). On-device Kanaria is far more robust
+/// in noise than iOS Speech, which often detects no speech at all in
+/// a station. Haas (on-device, model downloaded in Settings) is the
+/// final fallback: in the auto route it runs only when both racers
+/// heard nothing, because its engine call cannot be cancelled and as
+/// a race loser it would keep consuming CPU/memory after the winner
+/// returned. (The on-device Kanaria call cannot be cancelled either;
+/// the user accepted that cost for the auto race on 2026-12-24
+/// because a run is short — faster than real time on voice turns.)
+/// The raw value "kanaria" has always meant the K70 server and keeps
+/// that meaning, so saved preferences survive the on-device addition.
 enum STTRoute: String, CaseIterable {
-    case auto       // iOS+Kanaria in parallel, Haas if both heard nothing
-    case kanaria    // Kanaria only
-    case ios        // iOS Speech first, then Kanaria, then Haas
-    case haas       // Haas (on-device) only
+    case auto           // on-device Kanaria + iOS in parallel, Haas if both empty
+    case kanariaLocal   // Kanaria (on-device) only
+    case kanaria        // Kanaria (K70 server) only
+    case ios            // iOS Speech first, then on-device Kanaria, then Haas
+    case haas           // Haas (on-device) only
 
     static let defaultsKey = "sttRoute"
     static var current: STTRoute {
@@ -39,7 +46,8 @@ enum STTRoute: String, CaseIterable {
     var label: String {
         switch self {
         case .auto: return "自動（並行）"
-        case .kanaria: return "Kanariaのみ（K70）"
+        case .kanariaLocal: return "Kanariaのみ（端末内）"
+        case .kanaria: return "Kanariaのみ（サーバー）"
         case .ios: return "iOS標準優先"
         case .haas: return "Haasのみ（端末内）"
         }
@@ -146,6 +154,9 @@ final class RingAppState: ObservableObject {
     /// On-device Haas transcription (offline insurance when the model
     /// is downloaded). Exposed for the Settings screen.
     let haas = HaasTranscriber()
+    /// On-device Kanaria transcription (the auto route's racer when
+    /// the model is downloaded). Exposed for the Settings screen.
+    let kanaria = KanariaTranscriber()
     /// Identifies the current reply playback so resetToIdle() can abort
     /// the sentence loop instead of speaking the rest of the reply.
     private var playbackToken: UUID?
@@ -285,11 +296,12 @@ final class RingAppState: ObservableObject {
     }
 
     /// Mic is always required. Speech authorization is only required
-    /// when the iOS recognizer may run; Kanaria-only and Haas-only
-    /// work without it.
+    /// when the iOS recognizer may run; the Kanaria-only (either
+    /// place) and Haas-only routes work without it.
     var permissionsOK: Bool {
         micGranted && (speechGranted
             || STTRoute.current == .kanaria
+            || STTRoute.current == .kanariaLocal
             || STTRoute.current == .haas)
     }
 
@@ -306,6 +318,11 @@ final class RingAppState: ObservableObject {
         // next reply can be made load-free. A no-op when already
         // warmed or already warming.
         voice.preload()
+        // Same warm-up for the on-device Kanaria sessions: the first
+        // load reads 287 MB, and the recording window hides it so the
+        // auto race is not lost to a cold engine. No-op unless the
+        // model is downloaded.
+        kanaria.preload()
         AudioSessionCoordinator.shared.beginRingTurn()
         // Stop every in-process audio engine before the recorder
         // configures the session (regression 2026-12-23: record()
@@ -469,19 +486,25 @@ final class RingAppState: ObservableObject {
     }
 
     /// Transcribe with the configured route. Auto runs iOS Speech and
-    /// Kanaria in parallel and takes the first non-empty result: in
-    /// quiet places iOS Speech returns almost immediately, while in
-    /// station noise it hears nothing and the slower Kanaria result
-    /// wins instead of serializing the two waits. The loser is
-    /// cancelled. Only when both heard nothing does the on-device
-    /// Haas engine run, as offline insurance (K70 unreachable and iOS
-    /// Speech lost in noise); it is not a third racer because its
-    /// blocking call cannot be cancelled and would keep consuming
-    /// CPU/memory as a loser. Haas returns nil instantly when its
-    /// model is not downloaded, so the fallback is free until then.
+    /// on-device Kanaria in parallel and takes the first non-empty
+    /// result: in quiet places iOS Speech returns almost immediately,
+    /// while in station noise it hears nothing and the on-device
+    /// Kanaria result wins instead of serializing the two waits. The
+    /// loser is cancelled (the Kanaria shim call itself runs to the
+    /// end regardless; see KanariaTranscriber). Only when both heard
+    /// nothing does the on-device Haas engine run, as the final
+    /// fallback (speaker focus, and a second model family); it is not
+    /// a third racer because its blocking call cannot be cancelled
+    /// and would keep consuming CPU/memory as a loser. The K70 server
+    /// Kanaria is a manual route only since 2026-12-24. Both
+    /// on-device engines return nil instantly when their model is not
+    /// downloaded, so the fallbacks are free until then.
     private func transcribe(fileURL: URL) async throws -> String {
-        func viaKanaria() async -> String? {
+        func viaKanariaServer() async -> String? {
             await bridge.transcribe(fileURL: fileURL)
+        }
+        func viaKanariaLocal() async -> String? {
+            await kanaria.transcribe(fileURL: fileURL)
         }
         func viaIOS() async -> String? {
             let text = try? await transcriber.transcribe(fileURL: fileURL)
@@ -493,14 +516,16 @@ final class RingAppState: ObservableObject {
         }
         switch STTRoute.current {
         case .auto:
-            let raced = await Self.raceTranscribers(viaKanaria, viaIOS)
+            let raced = await Self.raceTranscribers(viaKanariaLocal, viaIOS)
             if !raced.isEmpty { return raced }
             return await viaHaas() ?? ""
+        case .kanariaLocal:
+            return await viaKanariaLocal() ?? ""
         case .kanaria:
-            return await viaKanaria() ?? ""
+            return await viaKanariaServer() ?? ""
         case .ios:
             if let text = await viaIOS() { return text }
-            if let text = await viaKanaria() { return text }
+            if let text = await viaKanariaLocal() { return text }
             return await viaHaas() ?? ""
         case .haas:
             return await viaHaas() ?? ""

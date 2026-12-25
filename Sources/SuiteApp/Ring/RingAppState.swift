@@ -771,6 +771,59 @@ final class RingAppState: ObservableObject {
         return await player.playAndWait(response)
     }
 
+    /// Per-sentence synthesis deadline (user decision 2026-12-26:
+    /// 15 s). On-device synthesis can crawl when iOS throttles the
+    /// backgrounded app (Lock Screen / in a pocket): nothing fails,
+    /// so the failure fallback never fires and the reply stays
+    /// silent until the app is brought to the foreground. Past the
+    /// deadline the sentence is treated exactly like a synthesis
+    /// failure: the pipeline winds down and speak() reads the
+    /// unspoken remainder (or the whole reply) through the fallback
+    /// route.
+    private static let synthesisDeadlineSeconds: TimeInterval = 15
+
+    private struct SynthesisDeadlineExceeded: Error {}
+
+    @MainActor
+    private final class SynthesisResultBox {
+        var result: Result<[Float], Error>?
+    }
+
+    /// Run one sentence's synthesis under the deadline. The SDK
+    /// call itself is not cancellable (Core ML), so it runs in a
+    /// child task and the deadline is enforced by polling its
+    /// result box; an abandoned synthesis finishes in the
+    /// background and its samples are discarded. Everything runs
+    /// on the main actor, like the pipeline itself, so the box
+    /// needs no locking.
+    private static func synthesizeWithDeadline(
+        voice: IrodoriVoice, sentence: String
+    ) async throws -> [Float] {
+        let box = SynthesisResultBox()
+        let inner = Task { @MainActor in
+            do {
+                box.result = .success(try await voice.synthesize(sentence))
+            } catch {
+                box.result = .failure(error)
+            }
+        }
+        let deadline = Date().addingTimeInterval(synthesisDeadlineSeconds)
+        while box.result == nil {
+            if Task.isCancelled {
+                inner.cancel()
+                throw CancellationError()
+            }
+            if Date() >= deadline {
+                inner.cancel()
+                Self.latencyLog.info(
+                    "sentence_synth deadline exceeded; falling back")
+                throw SynthesisDeadlineExceeded()
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return try box.result!.get()
+    }
+
     /// The Irodori sentence pipeline: a producer task synthesizes the
     /// next sentence (plus chorus) while the current one is still
     /// playing, so the inter-sentence gaps are no longer the raw
@@ -796,7 +849,8 @@ final class RingAppState: ObservableObject {
                 if Task.isCancelled { break }
                 do {
                     let synthStartedAt = Date()
-                    var samples = try await voice.synthesize(sentence)
+                    var samples = try await Self.synthesizeWithDeadline(
+                        voice: voice, sentence: sentence)
                     // Stage-0 measurement: sentence index, character
                     // count, synthesis wall time and the generated
                     // audio length (RTF derived from the two). The

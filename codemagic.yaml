@@ -1,0 +1,39 @@
+# Codemagic build for SuiteApp (Music + Camera + Ring), mirroring
+# .github/workflows/build.yml but WITHOUT the Rust staticlib steps:
+# nothing links libhaas_ffi.a since the 2026-12-23 HaasCoreML swap
+# (see project.yml), and the GitHub workflow only still builds it
+# because that file can be edited solely via the web UI.
+# Signing is pinned off in project.yml (CODE_SIGNING_ALLOWED=NO),
+# and a post-build script phase in project.yml already produces
+# SuiteApp-unsigned.ipa at the repo root during xcodebuild.
+workflows:
+  suiteapp-unsigned:
+    name: SuiteApp unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 16.4
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+    scripts:
+      - name: Render app icon
+        script: swift Tools/render_icon.swift "Sources/SuiteApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate project
+        script: xcodegen generate
+      - name: Build (unsigned, generic iOS device)
+        script: |
+          xcodebuild \
+            -project SuiteApp.xcodeproj \
+            -scheme SuiteApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS'
+    artifacts:
+      - SuiteApp-unsigned.ipa

@@ -12,7 +12,11 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: 16.4
+      # project.yml requires Xcode 26+ (Swift 6.2, needed by
+      # SendspinKit); under Xcode 16 the package fails with
+      # MainActor-isolation errors. GitHub's workflow likewise
+      # selects the newest Xcode (26.3 in run 211).
+      xcode: latest
     triggering:
       events:
         - push

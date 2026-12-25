@@ -748,9 +748,14 @@ final class MicrophoneInput: AudioInputSource {
         recorder = nil
         // One line per turn so a "not heard at all" report can be
         // checked against the route and the loudest peak actually
-        // captured, instead of guessed at afterwards.
+        // captured, instead of guessed at afterwards. (Locals, not
+        // properties: Logger interpolation is a closure context and
+        // Swift 6 demands explicit self there.)
+        let routeName = routeIsHFP ? "hfp" : "builtin"
+        let peakInt = Int(maxPeakDB)
+        let rekicked = didHFPRekick ? 1 : 0
         recordLog.notice(
-            "record stopped: route=\(routeIsHFP ? "hfp" : "builtin", privacy: .public) maxPeak=\(Int(maxPeakDB), privacy: .public) rk=\(didHFPRekick ? 1 : 0, privacy: .public)")
+            "record stopped: route=\(routeName, privacy: .public) maxPeak=\(peakInt, privacy: .public) rk=\(rekicked, privacy: .public)")
         return currentURL
     }
 

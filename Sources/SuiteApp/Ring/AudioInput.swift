@@ -110,25 +110,35 @@ final class MicrophoneInput: AudioInputSource {
     private var silenceTimer: Timer?
     private var lastAudibleDate = Date()
     private var autoStopFired = false
-    /// Dead-HFP-input fallback state (user report 2026-12-25: with
-    /// earbuds connected, normal speech was not picked up at all).
-    /// The route can settle on Bluetooth HFP while the channel
-    /// delivers near-digital silence; the recorder then runs happily
-    /// and the silence monitor ends the turn with an empty
-    /// transcript. While recording on HFP, if no meter peak above
-    /// `deadInputPeakDB` has been seen after `deadInputGrace`, the
-    /// capture is restarted once on the built-in mic and the
-    /// silence clock restarts, so the rest of the utterance is
-    /// still caught. A live HFP mic clears the peak line with any
-    /// speech (and most room noise), so a false switch costs only
-    /// the earphone-mic preference for that one turn.
+    /// HFP capture-repair state (user report 2026-12-25: with
+    /// earbuds connected, normal speech was not picked up at all.
+    /// The phone sits in a pocket in that setup, so the earbuds
+    /// mic itself has to work — switching to the built-in mic is
+    /// not an acceptable remedy). Three layered defences, all in
+    /// startRecording / the silence monitor below:
+    /// 1. When the route settles on HFP, the session is cycled to
+    ///    mode .default: the .voiceChat voice-processing unit is
+    ///    built around the built-in mic array and can gate or
+    ///    starve a Bluetooth HFP signal, while the built-in route
+    ///    (proven on device) keeps .voiceChat.
+    /// 2. The silence auto-stop gets a longer initial grace on
+    ///    HFP (the A2DP -> HFP profile switch can take seconds to
+    ///    actually flow audio after the route lists HFP).
+    /// 3. If no meter peak above `deadInputPeakDB` has been seen
+    ///    after `deadInputGrace`, the HFP route is re-established
+    ///    once (full session cycle + re-prefer + fresh recorder)
+    ///    in case it half-switched, and the clocks restart.
     private var routeIsHFP = false
-    private var builtInInputPort: AVAudioSessionPortDescription?
     private var recordStartedAt = Date()
     private var maxPeakDB: Float = -120
-    private var didDeadInputFallback = false
+    private var sawAudible = false
+    private var didHFPRekick = false
     private static let deadInputGrace: TimeInterval = 1.5
     private static let deadInputPeakDB: Float = -55
+    /// On HFP, no auto-stop before this much total dead air: the
+    /// profile switch gets time to start flowing before the turn
+    /// is declared empty.
+    private static let hfpInitialSilenceGrace: TimeInterval = 4.0
     private let recordLog = Logger(subsystem: "suiteapp.ring",
                                    category: "recording")
 
@@ -587,10 +597,31 @@ final class MicrophoneInput: AudioInputSource {
         }
         trace.append(onBluetooth ? "A:route=hfp" : "A:route=builtin")
         routeIsHFP = onBluetooth
-        builtInInputPort = builtInInput
         recordStartedAt = Date()
         maxPeakDB = -120
-        didDeadInputFallback = false
+        sawAudible = false
+        didHFPRekick = false
+
+        // Defence 1 (see the state declarations): on the HFP route,
+        // drop .voiceChat for .default before recording. Cycle the
+        // session so the mode change lands cleanly, then re-assert
+        // the HFP preference — a category change can drop it.
+        if onBluetooth, let bluetooth = bluetoothInput {
+            do {
+                try session.setActive(
+                    false, options: [.notifyOthersOnDeactivation])
+                try session.setCategory(
+                    .playAndRecord, mode: .default,
+                    options: [.allowBluetooth, .defaultToSpeaker])
+                try session.setActive(true, options: [])
+                try? session.setPreferredInput(bluetooth)
+                waitForInputRoute(
+                    session, portType: .bluetoothHFP, timeout: 1.0)
+                trace.append("A:mode=default")
+            } catch {
+                trace.append("A:mode=ERR\((error as NSError).code)")
+            }
+        }
 
         if let started = tryRecorder(trace: &trace, label: "A") {
             recordLog.notice(
@@ -719,7 +750,7 @@ final class MicrophoneInput: AudioInputSource {
         // checked against the route and the loudest peak actually
         // captured, instead of guessed at afterwards.
         recordLog.notice(
-            "record stopped: route=\(routeIsHFP ? "hfp" : "builtin", privacy: .public) maxPeak=\(Int(maxPeakDB), privacy: .public) fb=\(didDeadInputFallback ? 1 : 0, privacy: .public)")
+            "record stopped: route=\(routeIsHFP ? "hfp" : "builtin", privacy: .public) maxPeak=\(Int(maxPeakDB), privacy: .public) rk=\(didHFPRekick ? 1 : 0, privacy: .public)")
         return currentURL
     }
 
@@ -755,6 +786,7 @@ final class MicrophoneInput: AudioInputSource {
             let stats = tapStatsSnapshot()
             if stats.levelDB >= Self.silenceThresholdDB
                 || stats.lastPeakDB >= Self.silencePeakThresholdDB {
+                sawAudible = true
                 lastAudibleDate = Date()
                 return
             }
@@ -765,9 +797,9 @@ final class MicrophoneInput: AudioInputSource {
         rec.updateMeters()
         let peak = rec.peakPower(forChannel: 0)
         if peak > maxPeakDB { maxPeakDB = peak }
-        // If this call restarted capture on the built-in mic, the
-        // old recorder's meters are meaningless for this poll.
-        if maybeFallBackFromDeadHFP(recorder: rec) { return }
+        // If this call restarted capture on a re-established HFP
+        // route, the old recorder's meters are meaningless here.
+        if maybeRekickDeadHFP(recorder: rec) { return }
         // Average OR peak: updateMeters() covers only the ~0.1 s
         // since the previous poll, and under .voiceChat the average
         // of genuine speech can stay below the silence line for a
@@ -776,47 +808,58 @@ final class MicrophoneInput: AudioInputSource {
         // same window is unambiguous evidence of talking.
         if rec.averagePower(forChannel: 0) >= Self.silenceThresholdDB
             || peak >= Self.silencePeakThresholdDB {
+            sawAudible = true
             lastAudibleDate = Date()
             return
         }
         fireAutoStopIfSilenceElapsed()
     }
 
-    /// One-time switch from a dead HFP input to the built-in mic
-    /// (see the state declarations above). Returns true when it
+    /// One-time re-establishment of a dead HFP input (defence 3 in
+    /// the state declarations above): full session cycle, re-prefer
+    /// HFP, fresh recorder, clocks restarted. Returns true when it
     /// restarted capture, so the caller skips this poll's meter
     /// test. Runs on the silence monitor's timer (main run loop);
-    /// the brief route-settle wait mirrors what startRecording
+    /// the brief route-settle waits mirror what startRecording
     /// already does on the main actor.
     @discardableResult
-    private func maybeFallBackFromDeadHFP(
+    private func maybeRekickDeadHFP(
         recorder rec: AVAudioRecorder
     ) -> Bool {
-        guard routeIsHFP, !didDeadInputFallback,
-              let builtIn = builtInInputPort,
+        guard routeIsHFP, !didHFPRekick,
               Date().timeIntervalSince(recordStartedAt)
                   >= Self.deadInputGrace,
               maxPeakDB < Self.deadInputPeakDB
         else { return false }
-        didDeadInputFallback = true
+        didHFPRekick = true
         rec.stop()
         if recorder === rec { recorder = nil }
         let session = AVAudioSession.sharedInstance()
-        try? session.setPreferredInput(builtIn)
-        waitForInputRoute(session, portType: .builtInMic, timeout: 0.8)
+        try? session.setActive(
+            false, options: [.notifyOthersOnDeactivation])
+        try? session.setCategory(
+            .playAndRecord, mode: .default,
+            options: [.allowBluetooth, .defaultToSpeaker])
+        try? session.setActive(true, options: [])
+        if let bluetooth = (session.availableInputs ?? []).first(
+            where: { $0.portType == .bluetoothHFP }) {
+            try? session.setPreferredInput(bluetooth)
+            waitForInputRoute(
+                session, portType: .bluetoothHFP, timeout: 1.0)
+        }
         var trace: [String] = []
-        if let started = tryRecorder(trace: &trace, label: "FB") {
+        if let started = tryRecorder(trace: &trace, label: "RK") {
             recorder = started.rec
             currentURL = started.url
-            routeIsHFP = false
             recordStartedAt = Date()
             maxPeakDB = -120
+            sawAudible = false
             lastAudibleDate = Date()
             recordLog.notice(
-                "dead HFP input: fell back to built-in mic (\(trace.joined(separator: " | "), privacy: .public))")
+                "dead HFP input: re-established route (\(trace.joined(separator: " | "), privacy: .public))")
         } else {
             recordLog.error(
-                "dead HFP input: built-in fallback failed (\(trace.joined(separator: " | "), privacy: .public))")
+                "dead HFP input: re-establish failed (\(trace.joined(separator: " | "), privacy: .public))")
             // Nothing is capturing now; end the turn with whatever
             // was recorded rather than hanging on a dead recorder.
             onSilenceAutoStop?()
@@ -825,6 +868,16 @@ final class MicrophoneInput: AudioInputSource {
     }
 
     private func fireAutoStopIfSilenceElapsed() {
+        // Defence 2 (see the state declarations): on HFP with no
+        // audible signal yet, give the profile switch the longer
+        // initial grace before declaring the turn empty. Once
+        // anything audible has been seen, the normal 2 s rule is
+        // untouched, and the built-in route is unchanged.
+        if routeIsHFP, !sawAudible,
+           Date().timeIntervalSince(recordStartedAt)
+               < Self.hfpInitialSilenceGrace {
+            return
+        }
         guard !autoStopFired,
               Date().timeIntervalSince(lastAudibleDate) >= Self.silenceLimit
         else { return }

@@ -73,6 +73,14 @@ final class DirectPlayer: ObservableObject {
 
     private var currentFile: AVAudioFile?
     private var segmentStartFrame: AVAudioFramePosition = 0
+    /// True after stopEngine() flushed the player node's schedule.
+    /// A bare playerNode.play() on a flushed node renders silence
+    /// while playerTime (and therefore the progress bar) keeps
+    /// advancing — the "bar moves, no sound, next track fixes it"
+    /// symptom reported on device 2026-12-25 after ring turns.
+    /// playPause() checks this and re-schedules from `elapsed`
+    /// instead of just pressing play on an empty node.
+    private var scheduleFlushedByEngineStop = false
     /// The effective play order (queue indices). Identity order when
     /// shuffle is off; rebuilt by play() / toggleShuffle(). Published
     /// so the queue view can show the REAL upcoming order — with a
@@ -245,6 +253,13 @@ final class DirectPlayer: ObservableObject {
         }
         if currentFile != nil {
             activateSession()
+            if scheduleFlushedByEngineStop, !rescheduleFromElapsed() {
+                // The saved position cannot be re-scheduled (track
+                // effectively over): start the track fresh instead
+                // of playing an empty node in silence.
+                await startCurrent()
+                return
+            }
             try? engine.start()
             playerNode.play()
             isPlaying = true
@@ -262,6 +277,7 @@ final class DirectPlayer: ObservableObject {
         elapsed = 0
         segmentStartFrame = 0
         currentFile = nil
+        scheduleFlushedByEngineStop = false
         statusText = "直接再生: 停止"
     }
 
@@ -283,6 +299,34 @@ final class DirectPlayer: ObservableObject {
         playerNode.stop()
         engine.stop()
         isPlaying = false
+        // playerNode.stop() discards the scheduled file; remember
+        // that a later resume must re-schedule, not just play.
+        scheduleFlushedByEngineStop = true
+    }
+
+    /// Re-schedule the current file from the position `elapsed`
+    /// last reported, after stopEngine() flushed the schedule.
+    /// Returns false when there is nothing sensible to schedule
+    /// (no file, or the saved position is at/past the end), leaving
+    /// the caller to fall back to a fresh startCurrent().
+    private func rescheduleFromElapsed() -> Bool {
+        guard let file = currentFile else { return false }
+        let sr = file.processingFormat.sampleRate
+        let frame = AVAudioFramePosition(elapsed * sr)
+        guard frame >= 0, frame < file.length else { return false }
+        generation += 1
+        let gen = generation
+        playerNode.stop()
+        segmentStartFrame = frame
+        playerNode.scheduleSegment(
+            file, startingFrame: frame,
+            frameCount: AVAudioFrameCount(file.length - frame),
+            at: nil, completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleCompletion(generation: gen) }
+        }
+        scheduleFlushedByEngineStop = false
+        return true
     }
 
     func next() async {
@@ -379,6 +423,7 @@ final class DirectPlayer: ObservableObject {
             activateSession()
             playerNode.stop()
             currentFile = file
+            scheduleFlushedByEngineStop = false
             duration = Double(file.length) / file.processingFormat.sampleRate
             segmentStartFrame = 0
             elapsed = 0

@@ -133,6 +133,11 @@ targets:
         NSBluetoothAlwaysUsageDescription: "指輪マイクとBluetoothで接続し、発話の音声を受け取るために使用します。"
         NSMicrophoneUsageDescription: "ボタンを押している間の発話を録音するためにマイクを使用します。将来は指輪マイクからの音声も受け取ります。"
         NSSpeechRecognitionUsageDescription: "録音した発話を文字に起こして自分のClaudeへ送るために音声認識を使用します。"
+        # Calendar tab (added 2026-12-29): month view, reminders and
+        # the Lock Screen "next event" widget all read/write the
+        # device calendar through EventKit.
+        NSCalendarsFullAccessUsageDescription: "予定の表示・追加とリマインドのためにカレンダーを使用します。"
+        NSCalendarsUsageDescription: "予定の表示・追加とリマインドのためにカレンダーを使用します。"
         NSLocalNetworkUsageDescription: "自宅サーバー（K70）上の Music Assistant・各種ブリッジに接続するためにローカルネットワークへのアクセスが必要です。"
         NSBonjourServices:
           - _sendspin._tcp

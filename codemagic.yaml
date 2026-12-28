@@ -41,3 +41,4 @@ workflows:
             -destination 'generic/platform=iOS'
     artifacts:
       - SuiteApp-unsigned.ipa
+# CI retry: calendar build (GitHub run 52327713475 was cancelled with zero steps, 2026-12-29)

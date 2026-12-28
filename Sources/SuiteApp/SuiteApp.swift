@@ -58,12 +58,14 @@ struct SuiteApp: App {
 /// screen (user request, 2026-12-20).
 enum SuiteAppKind: CaseIterable {
     case music
+    case calendar
     case camera
     case ring
 
     var title: String {
         switch self {
         case .music: return "音楽"
+        case .calendar: return "カレンダー"
         case .camera: return "カメラ"
         case .ring: return "リング"
         }
@@ -72,6 +74,7 @@ enum SuiteAppKind: CaseIterable {
     var systemImage: String {
         switch self {
         case .music: return "music.note"
+        case .calendar: return "calendar"
         case .camera: return "camera.fill"
         case .ring: return "mic.fill"
         }
@@ -94,6 +97,10 @@ struct SuiteRootView: View {
             MusicContentView()
                 .toolbar(.hidden, for: .tabBar)
                 .tag(SuiteAppKind.music)
+
+            CalendarRootView()
+                .toolbar(.hidden, for: .tabBar)
+                .tag(SuiteAppKind.calendar)
 
             CameraRootView()
                 .toolbar(.hidden, for: .tabBar)

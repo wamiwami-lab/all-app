@@ -34,19 +34,37 @@ struct FlashRow<Content: View>: View {
     }
 }
 
+/// What the search screen is looking for. Songs keep the
+/// route-linked behavior they always had; playlists always go
+/// through the relay (public YouTube Music playlists) regardless
+/// of the playback route, and play on the direct route.
+enum SearchKind {
+    case songs
+    case playlists
+}
+
 struct SearchView: View {
     @EnvironmentObject var state: MusicAppState
     @State private var query = ""
     @State private var results: [MATrack] = []
     @State private var directResults: [DirectTrack] = []
+    @State private var playlistResults: [PlaylistSearchResult] = []
+    @State private var searchKind: SearchKind = .songs
     @State private var searching = false
     /// Typing-time candidates from the relay's /suggest (YouTube
     /// Music suggestions). Empty until the debounce fetch lands.
     @State private var suggestions: [String] = []
-    /// The query the currently shown results belong to. While the
-    /// field text differs from this, the user is typing a new
-    /// search and suggestions are shown instead of stale results.
-    @State private var searchedQuery = ""
+    /// The query the currently shown results belong to, per search
+    /// kind. While the field text differs from this, the user is
+    /// typing a new search and suggestions are shown instead of
+    /// stale results (songs only; playlist search has no
+    /// suggestions).
+    @State private var searchedSongQuery = ""
+    @State private var searchedPlaylistQuery = ""
+
+    private var searchedQuery: String {
+        searchKind == .songs ? searchedSongQuery : searchedPlaylistQuery
+    }
 
     private var hasResults: Bool {
         state.directMode ? !directResults.isEmpty : !results.isEmpty
@@ -57,7 +75,7 @@ struct SearchView: View {
     }
 
     private var showSuggestions: Bool {
-        !trimmedQuery.isEmpty && trimmedQuery != searchedQuery
+        searchKind == .songs && !trimmedQuery.isEmpty && trimmedQuery != searchedQuery
     }
 
     /// Past searches matching the current input, shown at the top
@@ -74,10 +92,21 @@ struct SearchView: View {
         NavigationStack {
             ZStack {
                 AppBackground()
+                VStack(spacing: 0) {
+                Picker("検索対象", selection: $searchKind) {
+                    Text("曲").tag(SearchKind.songs)
+                    Text("プレイリスト").tag(SearchKind.playlists)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
                 ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if showSuggestions {
                         suggestionsContent
+                    } else if searchKind == .playlists {
+                        playlistContent
                     } else if !hasResults {
                         historyContent
                     } else if state.directMode {
@@ -112,6 +141,7 @@ struct SearchView: View {
                             Divider().padding(.leading, 86)
                         }
                     }
+                }
                 }
             }
             .navigationTitle("検索")
@@ -241,6 +271,7 @@ struct SearchView: View {
     /// safety net the playlist bulk-save uses). Failures just leave
     /// the previous suggestions in place.
     private func refreshSuggestions() async {
+        guard searchKind == .songs else { return }
         let q = trimmedQuery
         guard !q.isEmpty, q != searchedQuery else { return }
         if !state.relay.isConfigured, !state.host.isEmpty {
@@ -253,15 +284,56 @@ struct SearchView: View {
         suggestions = fetched
     }
 
+    /// Playlist-kind results: rows open RelayPlaylistView (the
+    /// home-shelf playlist screen), which loads the tracks through
+    /// the relay and plays them on the direct route.
+    @ViewBuilder
+    private var playlistContent: some View {
+        if playlistResults.isEmpty {
+            Text(searchedPlaylistQuery.isEmpty
+                 ? "プレイリスト名やアーティスト名で検索できます（公開プレイリストのみ）"
+                 : "見つかりませんでした")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 24)
+        } else {
+            ForEach(playlistResults) { item in
+                NavigationLink {
+                    RelayPlaylistView(title: item.title, browseId: item.browseId,
+                                      thumbnailURL: item.thumbnailURL)
+                } label: {
+                    PlaylistSearchRow(item: item)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(PressHighlightButtonStyle())
+                Divider().padding(.leading, 86)
+            }
+        }
+    }
+
     private func runSearch() async {
-        searchedQuery = trimmedQuery
         state.recordSearchQuery(query)
         searching = true
         defer { searching = false }
-        if state.directMode {
-            directResults = (try? await state.relay.search(query: query)) ?? []
-        } else {
-            results = (try? await state.ma.searchTracks(query: query)) ?? []
+        switch searchKind {
+        case .songs:
+            searchedSongQuery = trimmedQuery
+            if state.directMode {
+                directResults = (try? await state.relay.search(query: query)) ?? []
+            } else {
+                results = (try? await state.ma.searchTracks(query: query)) ?? []
+            }
+        case .playlists:
+            searchedPlaylistQuery = trimmedQuery
+            // Same safety net as suggestions: on the MA route the
+            // relay may not be configured yet; playlist search
+            // always goes through the relay.
+            if !state.relay.isConfigured, !state.host.isEmpty {
+                state.relay.configure(host: state.host)
+            }
+            playlistResults = (try? await state.relay.searchPlaylists(query: query)) ?? []
         }
     }
 
@@ -354,6 +426,55 @@ struct TrackRow: View {
 
 func formatDuration(_ seconds: Int) -> String {
     "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
+}
+
+/// Row for playlist search results; same layout as TrackRow, with
+/// the playlist's author (and track count when the catalogue
+/// reported one) as the subtitle.
+struct PlaylistSearchRow: View {
+    let item: PlaylistSearchResult
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Group {
+                if let s = item.thumbnailURL, let url = URL(string: s.upgradedArtworkURLString(large: false)) {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let img): img.resizable().scaledToFill()
+                        default: placeholderIcon
+                        }
+                    }
+                } else {
+                    placeholderIcon
+                }
+            }
+            .frame(width: 56, height: 56)
+            .background(Color.white.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).lineLimit(1)
+                Text(subtitle)
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var placeholderIcon: some View {
+        Image(systemName: "music.note.list")
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var subtitle: String {
+        if let count = item.trackCount {
+            return item.author.isEmpty ? "\(count) 曲" : "\(item.author) • \(count) 曲"
+        }
+        return item.author
+    }
 }
 
 /// Row for relay (direct route) search results; same layout as TrackRow.

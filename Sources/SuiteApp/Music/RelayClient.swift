@@ -45,6 +45,20 @@ final class RelayClient: Sendable {
         return (root["results"]?.array ?? []).compactMap { DirectTrack(relayJSON: $0) }
     }
 
+    /// Public playlist search from the relay's /search_playlists
+    /// (YouTube Music catalogue, no auth — only public playlists
+    /// surface). Results open in RelayPlaylistView through their
+    /// browseId, exactly like home-shelf playlists.
+    func searchPlaylists(query: String) async throws -> [PlaylistSearchResult] {
+        var comps = URLComponents(string: baseURL + "/search_playlists")
+        comps?.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let url = comps?.url else { return [] }
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let raw = try JSONSerialization.jsonObject(with: data)
+        let root = JSONValue.from(raw)
+        return (root["results"]?.array ?? []).compactMap { PlaylistSearchResult(relayJSON: $0) }
+    }
+
     /// Typing-time search suggestions from the relay's /suggest
     /// (YouTube Music suggestions, no auth). Returns [] on any
     /// failure — suggestions are a typing aid, never an error path.
@@ -192,6 +206,31 @@ final class RelayClient: Sendable {
         else { return nil }
         let peaks = raw.compactMap { ($0 as? NSNumber)?.intValue }
         return peaks.isEmpty ? nil : peaks
+    }
+}
+
+/// One public playlist found through the relay's
+/// /search_playlists. The relay reuses the /home item shape plus
+/// trackCount (usually null: the catalogue search does not report
+/// a count for community playlists, so the row shows the author
+/// only and the real count appears once the playlist is opened).
+struct PlaylistSearchResult: Identifiable, Sendable {
+    let browseId: String
+    let title: String
+    let author: String
+    let trackCount: Int?
+    let thumbnailURL: String?
+
+    var id: String { browseId }
+
+    init?(relayJSON v: JSONValue) {
+        guard let browseId = v["browseId"]?.string,
+              let title = v["title"]?.string else { return nil }
+        self.browseId = browseId
+        self.title = title
+        self.author = v["artist"]?.string ?? ""
+        self.trackCount = v["trackCount"]?.int
+        self.thumbnailURL = v["thumbnail"]?.string
     }
 }
 
